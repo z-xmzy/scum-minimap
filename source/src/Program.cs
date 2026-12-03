@@ -167,15 +167,19 @@ namespace ScumMiniMap {
 
 
 
-                File.AppendAllText(logFile, msg);
-
-
-
+                // Several threads log; keep one writer and roll the file over at 1 MB.
+                lock(logSync) {
+                    var info=new FileInfo(logFile);
+                    if(info.Exists && info.Length>1048576) {
+                        string previous=logFile+".1";
+                        if(File.Exists(previous))File.Delete(previous);
+                        File.Move(logFile,previous);
+                    }
+                    File.AppendAllText(logFile, msg);
+                }
             } catch {}
-
-
-
         }
+        static readonly object logSync=new object();
 
 
 
@@ -473,6 +477,7 @@ namespace ScumMiniMap {
 
                 try {
                     FileUpdate.CleanupStaging(Application.ExecutablePath);
+                    System.Threading.Tasks.Task.Run(()=>FileUpdate.CleanupTemporaryUpdaters());
                     if(!IsTestBuild)try { ZoneFileOpen.Register(Application.ExecutablePath); }catch(Exception error) { LogException("ZoneFileAssociation",error); }
 
 

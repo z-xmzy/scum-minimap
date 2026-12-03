@@ -11,6 +11,16 @@ static class MapRenderingTests {
     static extern int GetWindowLong(IntPtr window,int index);
     static void CheckOverlayMouseInteraction() {
         Check(Native.IsObsProcessName("obs64") && Native.IsObsProcessName("OBS32") && !Native.IsObsProcessName("obs64-helper") && !Native.IsObsProcessName("SCUM") && !Native.IsObsProcessName(null),"Only exact OBS process identities retain the overlay; they do not identify SCUM input targets");
+        Check(Native.IsScumProcessName("SCUM") && Native.IsScumProcessName("scum-win64-shipping") && !Native.IsScumProcessName("SCUMLauncher") && !Native.IsScumProcessName(null),"Only the SCUM game executables count as the game");
+        Check(FileUpdate.SkipWhenStopping("SCUM-Win64-Shipping") && FileUpdate.SkipWhenStopping("BEService") && FileUpdate.SkipWhenStopping("BEService_x64") && FileUpdate.SkipWhenStopping(null)
+            && !FileUpdate.SkipWhenStopping("python") && !FileUpdate.SkipWhenStopping("SkynettMiniMap"),"The updater never opens the game or its anti-cheat while stopping installation workers");
+        using(var probe=new System.Windows.Forms.Form()) {
+            IntPtr handle=probe.Handle;int before=Native.ProcessNameLookups;
+            for(int i=0;i<50;i++)Native.IsGameWindow(handle);
+            Check(!Native.IsGameWindow(handle) && Native.ProcessNameLookups-before<=2,"Repeated game-window checks reuse one process lookup per window");
+            using(var own=System.Diagnostics.Process.GetCurrentProcess())
+                Check(string.Equals(FileUpdate.ProcessImagePath(own.Id),own.MainModule.FileName,StringComparison.OrdinalIgnoreCase),"Query-only executable path matches the module path");
+        }
         int calls=0,movement=0;
         using(var batch=new BatchedWheel(steps=> { calls++;movement+=steps; })) {
             for(int i=0;i<100;i++)batch.Add(120);

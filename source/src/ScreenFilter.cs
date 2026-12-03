@@ -245,6 +245,9 @@ namespace ScumMiniMap {
         string appliedDevice,lastGameDevice;ushort[] appliedRamp;string appliedKey;
         int appliedSaturation=100;long nextVerify;
         Process watchdog;bool disposed;
+        // Only touch the disk when a restore file may exist: Sync calls RestoreAll
+        // four times a second while the filter is off or SCUM is not in front.
+        bool restoreFilePending=true;
         static ScreenFilterController current;
         internal ScreenFilterSettings Settings { get; private set; }
         internal Status State { get; private set; }
@@ -330,6 +333,7 @@ namespace ScumMiniMap {
             else appliedSaturation=saturation; // unsupported here; the gamma part still works
         }
         void PersistOriginals() {
+            restoreFilePending=true;
             try { Directory.CreateDirectory(folder);ScreenFilterRestore.Write(restorePath,originals); }
             catch(Exception error) { Program.LogException("ScreenFilterPersist",error); }
         }
@@ -355,7 +359,7 @@ namespace ScumMiniMap {
         void RestoreAll() {
             foreach(var pair in originals)GammaDevice.Set(pair.Key,pair.Value);
             originals.Clear();appliedDevice=null;appliedRamp=null;appliedKey=null;Strength=0;
-            try { if(File.Exists(restorePath))File.Delete(restorePath); }catch(Exception error) { Program.LogException("ScreenFilterRestoreDelete",error); }
+            if(restoreFilePending)try { if(File.Exists(restorePath))File.Delete(restorePath);restoreFilePending=false; }catch(Exception error) { Program.LogException("ScreenFilterRestoreDelete",error); }
             if(appliedSaturation!=100) { Magnification.SetMatrix(ScreenFilterMath.SaturationMatrix(100));appliedSaturation=100; }
         }
         static void EmergencyRestore() {

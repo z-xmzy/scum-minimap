@@ -49,7 +49,8 @@ namespace ScumMiniMap {
                     var processes=Process.GetProcessesByName(name);
                     bool found=false,unknown=false;
                     foreach(var process in processes)using(process) {
-                        try { if(!process.HasExited&&process.SessionId==session)found=true; }
+                        // Session comes from the process list; HasExited would open a handle to the protected game.
+                        try { if(process.SessionId==session)found=true; }
                         catch(InvalidOperationException) { }
                         catch(System.ComponentModel.Win32Exception) { unknown=true; }
                     }

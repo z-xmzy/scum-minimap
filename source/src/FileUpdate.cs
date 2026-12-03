@@ -300,16 +300,49 @@ namespace ScumMiniMap {
         }
 
         // Navigation workers (python, WorldRaster) run from the installation and lock their files.
+        // MainModule needs PROCESS_VM_READ on every process, which would include SCUM: skip the game
+        // and its anti-cheat by name, and read the other paths with query-only access.
         static void StopProcessesUnder(string root) {
             string prefix=root.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
             int self;using(var current=Process.GetCurrentProcess())self=current.Id;
             foreach(var process in Process.GetProcesses())using(process) {
                 try {
-                    if(process.Id==self)continue;
-                    string path=process.MainModule.FileName;
+                    if(process.Id==self || SkipWhenStopping(process.ProcessName))continue;
+                    string path=ProcessImagePath(process.Id);
                     if(path!=null && path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)) { process.Kill();process.WaitForExit(5000); }
                 } catch {}
             }
+        }
+        internal static bool SkipWhenStopping(string name) {
+            return string.IsNullOrEmpty(name) || name.StartsWith("SCUM",StringComparison.OrdinalIgnoreCase)
+                || name.IndexOf("BattlEye",StringComparison.OrdinalIgnoreCase)>=0 || name.StartsWith("BEService",StringComparison.OrdinalIgnoreCase);
+        }
+        // Kept here rather than in Native so the updater (and its tests) stay self-contained.
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)] static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder name,ref uint size);
+        // Executable path with query-only access (no memory reads, unlike Process.MainModule).
+        internal static string ProcessImagePath(int pid) {
+            IntPtr process=OpenProcess(0x1000,false,(uint)pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if(process==IntPtr.Zero)return null;
+            try {
+                var name=new StringBuilder(1024);uint size=(uint)name.Capacity;
+                return QueryFullProcessImageName(process,0,name,ref size)?name.ToString(0,(int)size):null;
+            } finally { CloseHandle(process); }
+        }
+
+        // Called at startup: removes private updater copies and downloaded installers that a
+        // finished update left in the temporary folder. Anything still in use is skipped.
+        public static void CleanupTemporaryUpdaters() {
+            try {
+                string temp=Path.GetTempPath();DateTime old=DateTime.UtcNow.AddMinutes(-10);
+                foreach(string folder in Directory.GetDirectories(temp,"ScumMiniMap-file-update-*"))
+                    try { if(Directory.GetLastWriteTimeUtc(folder)<old)Directory.Delete(folder,true); } catch {}
+                string installers=Path.Combine(temp,"ScumMiniMap-installer");
+                if(Directory.Exists(installers))
+                    foreach(string file in Directory.GetFiles(installers,"*.exe"))
+                        try { if(File.GetLastWriteTimeUtc(file)<old)File.Delete(file); } catch {}
+            } catch {}
         }
 
         static void UpdateUninstallVersion(string root,string version) {

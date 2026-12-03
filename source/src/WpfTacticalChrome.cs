@@ -184,15 +184,47 @@ namespace ScumMiniMap {
             search.Click+=(s,e)=>ShowSearch();return search;
         }
 
+        internal bool tacticalComposed;
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct DwmMargins { public int Left,Right,Top,Bottom; }
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]static extern int DwmIsCompositionEnabled(out bool enabled);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]static extern int DwmExtendFrameIntoClientArea(IntPtr window,ref DwmMargins margins);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
+        static bool DwmComposition() {
+            try { bool enabled;return DwmIsCompositionEnabled(out enabled)==0&&enabled; }
+            catch(Exception error) { Program.LogException("DwmComposition",error);return false; }
+        }
+        static void ComposeTransparent(IntPtr handle,HwndSource source) {
+            try {
+                if(source!=null&&source.CompositionTarget!=null)source.CompositionTarget.BackgroundColor=Colors.Transparent;
+                var margins=new DwmMargins { Left=-1,Right=-1,Top=-1,Bottom=-1 };
+                int result=DwmExtendFrameIntoClientArea(handle,ref margins);
+                if(result!=0)Program.LogException("DwmExtendFrame",new System.ComponentModel.Win32Exception(result));
+                // Windows 11 would otherwise round the corners and draw a 1 px border
+                // around the full-screen map. Older Windows ignores both attributes.
+                int corner=1,border=unchecked((int)0xFFFFFFFE);
+                DwmSetWindowAttribute(handle,33,ref corner,sizeof(int));
+                DwmSetWindowAttribute(handle,34,ref border,sizeof(int));
+            }catch(Exception error) { Program.LogException("DwmComposeTransparent",error); }
+        }
         Window BuildTactical() {
             var t=Theme;bool floating=t.Tabs!=WpfTabStyle.Rail;
             var window=Window("SCUM MiniMap",1280,850);window.MinWidth=900;window.MinHeight=620;window.ResizeMode=ResizeMode.CanResize;window.Topmost=true;window.ShowActivated=false;
             bool solidTest=Program.IsTestBuild&&(Environment.GetCommandLineArgs().Any(arg=>string.Equals(arg,"--fast-tac-test",StringComparison.OrdinalIgnoreCase))||Environment.GetEnvironmentVariable("SCUM_MINIMAP_TAC_OPAQUE")=="1");
-            window.AllowsTransparency=!solidTest;window.Background=solidTest?WpfFieldTheme.Ground:Brushes.Transparent;
+            // A layered (AllowsTransparency) window makes WPF read every full-screen frame
+            // back from the GPU and hand it to the CPU. Extending the DWM frame over the
+            // whole client area keeps the same per-pixel transparency on the GPU instead.
+            // SCUM_MINIMAP_TAC_LAYERED=1 restores the old layered window.
+            bool composed=!solidTest&&Environment.GetEnvironmentVariable("SCUM_MINIMAP_TAC_LAYERED")!="1"&&DwmComposition();
+            tacticalComposed=composed;
+            window.AllowsTransparency=!solidTest&&!composed;window.Background=solidTest?WpfFieldTheme.Ground:Brushes.Transparent;
+            if(composed)window.ResizeMode=ResizeMode.NoResize;
             window.SourceInitialized+=(s,e)=> {
                 var handle=new WindowInteropHelper(window).Handle;
                 SetWindowLong(handle,-20,GetWindowLong(handle,-20)|0x08000000);
-                HwndSource.FromHwnd(handle).AddHook(TacticalWindowMessage);
+                var source=HwndSource.FromHwnd(handle);
+                if(composed)ComposeTransparent(handle,source);
+                source.AddHook(TacticalWindowMessage);
             };
             // The panel column sits on the right; the minimal theme mirrors it to the left.
             int shelfColumn=t.Mirror?0:1,mapColumn=1-shelfColumn;
@@ -759,6 +791,54 @@ namespace ScumMiniMap {
             else { followButton.Background=on?WpfFieldTheme.AccentDim:WpfFieldTheme.Raised;followButton.Foreground=on?WpfFieldTheme.Accent:WpfFieldTheme.Ink;followButton.BorderBrush=on?WpfFieldTheme.Accent:WpfFieldTheme.Line; }
         }
 
+        bool squadLeaving;
+        string squadNoticeId,squadNotice;
+        void SetSquadNotice(RelayMembership group,string text) {
+            squadNoticeId=group.Id;squadNotice=text;
+        }
+        void BuildSquadSidebar() {
+            var store=relayGroups;var current=store==null?null:store.Current;
+            squadPage.IsEnabled=!squadLeaving;
+            if(current==null) {
+                squadPage.Children.Add(SectionHeader(S("TabSquad")));squadPage.Children.Add(SquadHelp("SquadJoinHelp"));
+                var actions=new UniformGrid { Columns=2,Margin=new Thickness(-3,0,-3,14) };squadPage.Children.Add(actions);
+                var join=WpfFieldTheme.Button(S("SquadJoin"),()=>ShowSquadEntry(false));join.Tag="sidebar-squad-join";
+                var create=WpfFieldTheme.Button(S("SquadCreate"),()=>ShowSquadEntry(true));create.Tag="sidebar-squad-create";
+                WpfFieldTheme.IconLabel(join,"link",true,20);WpfFieldTheme.IconLabel(create,"user-plus",true,20);
+                foreach(var button in new[]{join,create}) { button.ToolTip=button.Content;button.Margin=new Thickness(3,0,3,0);button.FontSize=12;button.Padding=new Thickness(6,10,6,9);actions.Children.Add(button); }
+                return;
+            }
+            squadPage.Children.Add(SectionHeader(current.Label));
+            var status=WpfKit.Help(GroupState(new RelayGroupStore.View(current)),12);squadPage.Children.Add(status);
+            var copy=WpfKit.Quiet(S("SquadCopyCode"),()=> {
+                try { System.Windows.Clipboard.SetText(current.Code);status.Text=S("AdminCopied"); }catch { status.Text=S("ClipboardFailed"); }
+            },"copy");copy.Tag="sidebar-squad-copy";copy.IsEnabled=current.Pending=="";
+            var leave=WpfKit.Quiet(S("SquadLeave"),async ()=> {
+                if(squadLeaving||store.Current!=current)return;
+                if(WpfKit.Ask(tactical,S(current.IsOwner?"SquadDisbandConfirm":"SquadLeaveConfirm"),S("SquadLeave"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                if(squadLeaving||store.Current!=current)return;
+                squadLeaving=true;squadPage.IsEnabled=false;
+                try { await System.Threading.Tasks.Task.Run(()=>store.LeaveSquad());squadNoticeId=null;squadNotice=null; }
+                catch(Exception error) { SetSquadNotice(current,GroupFailure(error)); }
+                finally { squadLeaving=false;if(!disposed) { filterIdentity=null;lastRefresh=-1000;Refresh(); } }
+            },"log-out");leave.Tag="sidebar-squad-leave";leave.Foreground=WpfFieldTheme.Warn;
+            var note=WpfKit.Help(squadNoticeId==current.Id?squadNotice:"",12);
+            if(!string.IsNullOrEmpty(note.Text)) { status.Text+="\n"+note.Text; }
+            squadPage.Children.Add(WpfKit.Actions(copy,leave));
+            var hide=WpfKit.Check(S("SquadHidePosition"),store.HidePosition,"sidebar-squad-hide");hide.ToolTip=S("SquadHidePositionHelp");
+            bool restoring=false;RoutedEventHandler changeHide=(sender,e)=> {
+                if(rebuilding)return;
+                if(restoring||store.Current!=current)return;
+                try { store.SetHidePosition(hide.IsChecked==true);lastRefresh=-1000;Refresh(); }
+                catch(Exception error) { restoring=true;try { hide.IsChecked=store.HidePosition; }finally { restoring=false; }status.Text=GroupFailure(error); }
+            };
+            hide.Checked+=changeHide;hide.Unchecked+=changeHide;squadPage.Children.Add(hide);
+            squadPage.Children.Add(SectionHeader(S("SquadMembersTitle")));
+            foreach(var member in store.SquadMembers()) {
+                var peer=member.IsSelf||member.PeerKey==null?null:playerRoster.FirstOrDefault(p=>p.Id==member.PeerKey);
+                AddPlayerCard(squadPage,peer,false,member);
+            }
+        }
         void RebuildSidebar(WpfMapState state) {
             var t=Theme;
             poiCategoryControls.Clear();poiSectionControls.Clear();poiSectionCounts.Clear();presentedPoiFilter=null;poiTiles=null;
@@ -768,14 +848,7 @@ namespace ScumMiniMap {
             var mapHint=new StackPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(0,8,0,0) };mapHint.Children.Add(KeyCap(PhysicalKeyCapture.KeyName(state.MapKey)));
             var mapHintText=WpfFieldTheme.Text(t.Caps(Localization.Get("HintCloseMap")),12,WpfFieldTheme.Muted);mapHintText.Margin=new Thickness(8,0,0,0);if(t.Uppercase)mapHintText.FontFamily=WpfFieldTheme.DisplayFont;mapHint.Children.Add(mapHintText);
             if(!t.KeyHints)mapPage.Children.Add(mapHint);
-            // Squad page: group tools first, then each shared player with their layer pills.
-            squadPage.Children.Add(SectionHeader(S("SquadTools")));
-            var squadActions=new UniformGrid { Columns=2,Margin=new Thickness(-3,0,-3,14) };squadPage.Children.Add(squadActions);
-            var squadButton=WpfFieldTheme.Button(S("SquadTools"),ShowSquadTools);squadButton.Tag="sidebar-squad";
-            var privateButton=WpfFieldTheme.Button(Localization.Get("PrivatePositions"),ShowPrivatePositions);privateButton.Tag="sidebar-private";
-            WpfFieldTheme.IconLabel(squadButton,"users",true,20);WpfFieldTheme.IconLabel(privateButton,"radio",true,20);
-            foreach(var action in new[]{squadButton,privateButton}) { action.ToolTip=action.Content;action.Margin=new Thickness(3,0,3,0);action.FontSize=12;action.Padding=new Thickness(6,10,6,9); }
-            squadActions.Children.Add(squadButton);squadActions.Children.Add(privateButton);
+            BuildSquadSidebar();
             bunkerViewsControl=null;
             if(state.Bunker!=null) {
                 var views=engine.WpfBunkerViews();
@@ -789,7 +862,6 @@ namespace ScumMiniMap {
                     bunkerViewsControl.SelectionChanged+=(s,e)=> { if(rebuilding)return;var selected=bunkerViewsControl.SelectedItem as ComboBoxItem;if(selected==null)return;engine.WpfSelectBunkerView((string)selected.Tag);RefreshInteraction(); };mapPage.Children.Add(bunkerViewsControl);
                 }
             }
-            AddPlayers(squadPage);if(squadPage.Children.Count==2)squadPage.Children.Add(WpfFieldTheme.Text(Localization.Get("PlayerWaiting"),12,WpfFieldTheme.Muted));
             // Layers.
             mapPage.Children.Add(SectionHeader(Localization.Get("SidebarLayers")));
             var layerBody=new StackPanel();

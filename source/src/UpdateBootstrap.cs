@@ -38,10 +38,12 @@ namespace ScumMiniMap {
             using(var own=Process.GetCurrentProcess())current=own.Id;
             foreach(var process in Process.GetProcesses())using(process) {
                 try {
-                    if(process.Id==current || process.HasExited)continue;
+                    // Filter by name from the process list before opening anything: HasExited and
+                    // MainModule open the process, and other programs (SCUM included) are none of ours.
+                    if(process.Id==current || process.ProcessName.IndexOf("MiniMap",StringComparison.OrdinalIgnoreCase)<0)continue;
+                    if(process.HasExited)continue;
                     // Distribution names retain MiniMap; all destructive actions still require
                     // product identity, exact executable path, PID and start-time verification.
-                    if(process.ProcessName.IndexOf("MiniMap",StringComparison.OrdinalIgnoreCase)<0)continue;
                     string path=Path.GetFullPath(process.MainModule.FileName);
                     if(string.Equals(path,fullSource,StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(path),"Updater.exe",StringComparison.OrdinalIgnoreCase))continue;
                     var version=ReadStableVersion(path);if(version>=candidateVersion)continue;

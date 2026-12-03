@@ -41,8 +41,15 @@ Copy-Item -Path (Join-Path $root 'fine/*.py') -Destination $fine -Force
 & (Join-Path $framework 'csc.exe') /nologo /optimize+ /platform:x64 /r:System.IO.Compression.dll ("/out:"+(Join-Path $fine 'WorldRaster.exe')) (Join-Path $root 'fine/WorldWorker.cs')
 if($LASTEXITCODE -ne 0){throw 'Fine raster compilation failed.'}
 $exe=Join-Path $output 'SkynettMiniMap.exe'
-& (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 /define:MINIMAP_LOCAL @embedded "/out:$exe" @references "/win32icon:$resources\App-Icon.ico" "/win32manifest:$root\packaging\MiniMap.manifest" @sources
-if($LASTEXITCODE -ne 0) { throw 'Candidate compilation failed.' }
+# The embedded voice clips make the argument list longer than Windows allows on a command line,
+# so the compiler reads its arguments from a response file (one quoted argument per line).
+$compileArguments=@('/nologo','/codepage:65001','/optimize+','/target:winexe','/platform:x64','/define:MINIMAP_LOCAL')+$embedded+@("/out:$exe")+$references+@("/win32icon:$resources\App-Icon.ico","/win32manifest:$root\packaging\MiniMap.manifest")+$sources
+$responseFile=Join-Path $env:TEMP 'candidate-compile.rsp'
+[IO.File]::WriteAllLines($responseFile,@($compileArguments | ForEach-Object { '"'+$_+'"' }),[Text.UTF8Encoding]::new($true))
+& (Join-Path $framework 'csc.exe') "@$responseFile"
+$compileExit=$LASTEXITCODE
+Remove-Item -LiteralPath $responseFile
+if($compileExit -ne 0) { throw 'Candidate compilation failed.' }
 $package=@(('version='+$version),('SkynettMiniMap.exe='+(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()))+@($assetLines | ForEach-Object { 'assets/'+$_ })
 [IO.File]::WriteAllLines((Join-Path $output 'package.txt'),$package,[Text.UTF8Encoding]::new($false))
 & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\Test-PackagedMiniMap.ps1') -AssemblyPath $exe

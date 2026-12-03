@@ -231,6 +231,8 @@ namespace ScumMiniMap {
         // nav-C trail overlay (null = no learned data, behaviour identical to navA1).
         TrailOverlay trailOverlay;
         int trailSyncedVersion = -1;
+        long trailBuiltAt;
+        const long TrailRebuildSeconds = 30;
         bool trailEnabledSynced;
         internal int DebugTrailCells;
         internal int DebugTrailUnblocked;
@@ -339,6 +341,12 @@ namespace ScumMiniMap {
             NavTrails trails = NavTrails.Instance;
             int version = trails.Version;
             if (trailSyncedVersion == version) return;
+            // Every recorded step bumps the version, so rebuilding on each change reallocated the
+            // whole-map overlay on almost every route search while driving. Fold new trail data in
+            // at most every 30 s; the first build after load or re-enabling is immediate.
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (trailSyncedVersion >= 0 && now - trailBuiltAt < TrailRebuildSeconds * System.Diagnostics.Stopwatch.Frequency) return;
+            trailBuiltAt = now;
             NavTrailCell[] records = trails.Snapshot();
             trailOverlay = BuildTrailOverlay(levels, records);
             trailSyncedVersion = version;
@@ -935,8 +943,14 @@ namespace ScumMiniMap {
             if (simplified.Count < 2) return;
             // Off-road start/target: drive/walk straight to the first road and from the
             // last road point to the destination (same rule for both ends).
-            if (RoadRouter.DistanceMeters(playerPt, simplified[0]) > 1.0) simplified.Insert(0, playerPt);
-            if (RoadRouter.DistanceMeters(simplified[simplified.Count - 1], targetPt) > 1.0) simplified.Add(targetPt);
+            bool startConnector = RoadRouter.DistanceMeters(playerPt, simplified[0]) > 1.0;
+            bool endConnector = RoadRouter.DistanceMeters(simplified[simplified.Count - 1], targetPt) > 1.0;
+            if (startConnector) simplified.Insert(0, playerPt);
+            if (endConnector) simplified.Add(targetPt);
+            // Turn cues at real road junctions. Only the road-only mode used to produce them, so the
+            // other modes (the default one included) announced nothing but "continue straight" and
+            // the minimap never zoomed in before a junction. Off-road stretches yield no cues.
+            int[] junctions = BuildJunctionIndices(simplified, startConnector, endConnector);
 
             // 7. Metrics from the actual polyline and the fine cost surface.
             stageWatch.Restart();
@@ -987,6 +1001,7 @@ namespace ScumMiniMap {
             result.EntryDistanceMeters = startIsPlayer && polyline.Length >= 2 ? RoadRouter.DistanceMeters(playerPt, polyline[1]) : 0;
             result.ExitDistanceMeters = endIsTarget && polyline.Length >= 2 ? RoadRouter.DistanceMeters(targetPt, polyline[polyline.Length - 2]) : 0;
             DebugMetricsMs = stageWatch.Elapsed.TotalMilliseconds;
+            result.JunctionIndices = junctions;
             result.Success = true;
         }
 
@@ -1742,7 +1757,7 @@ namespace ScumMiniMap {
                 for (int dx = -2; dx <= 2; dx++) {
                     int x = cx + dx, y = cy + dy;
                     if (x < 0 || y < 0 || x >= W || y >= H) continue;
-                    if (data[y * W + x] > CostDirt) continue;
+                    if (data[y * W + x] != CostPaved && data[y * W + x] != CostDirt) continue;
                     int d = dx * dx + dy * dy;
                     if (d < best) { best = d; bx = x; by = y; }
                 }
@@ -1752,16 +1767,28 @@ namespace ScumMiniMap {
         }
 
         int ArmsAtWindow(GridLevel fine, int bx, int by, byte[] road, int[] full, int[] lab, int[] stack) {
+            return ArmsAtWindow(fine, bx, by, road, full, lab, stack, null);
+        }
+
+        // A real arm leaves the 16 m disc, touches the 16..24 m ring AND keeps going to at
+        // least 36 m from the centre. Driveways, parking bays, raster nubs and short spurs
+        // used to count as arms and produced junction prompts where the driver sees none.
+        // directions (optional) receives one unit vector (metres, map orientation) per
+        // merged arm: arms closer than 30 degrees are one road drawn twice.
+        const int JunctionArmReachCells = 9;
+        const double JunctionArmMergeDegrees = 30.0;
+        int ArmsAtWindow(GridLevel fine, int bx, int by, byte[] road, int[] full, int[] lab, int[] stack, List<double[]> directions) {
             int W = fine.Width, H = fine.Height;
             byte[] data = fine.Data;
             int radius = JunctionWindowRadius, disc = JunctionDiscRadius;
             int side = JunctionWindowSide, n = JunctionWindowCells;
             int x0 = bx - radius, y0 = by - radius;
+            if (directions != null) directions.Clear();
             if (x0 < 0 || y0 < 0 || x0 + 2 * radius >= W || y0 + 2 * radius >= H) return -1;
             for (int y = 0; y < side; y++) {
                 int row = (y0 + y) * W + x0;
                 int lrow = y * side;
-                for (int x = 0; x < side; x++) road[lrow + x] = (byte)(data[row + x] <= CostDirt ? 1 : 0);
+                for (int x = 0; x < side; x++) { byte c = data[row + x]; road[lrow + x] = (byte)(c >= CostPaved && c <= CostDirt ? 1 : 0); }
             }
             for (int i = 0; i < n; i++) { full[i] = 0; lab[i] = 0; }
             int labels = 0;
@@ -1787,7 +1814,10 @@ namespace ScumMiniMap {
             int center = radius * side + radius;
             int targetComponent = full[center];
             if (targetComponent == 0) return -1;
-            int arms = 0;
+            // Cell size in metres (the fine grid is very nearly square).
+            double cellX = 15216.18 / W, cellY = 15236.18 / H;
+            var found = new List<double[]>(4);
+            int reach2 = JunctionArmReachCells * JunctionArmReachCells;
             for (int i = 0; i < n; i++) {
                 if (road[i] == 0 || lab[i] != 0) continue;
                 int x = i % side, y = i / side;
@@ -1797,7 +1827,8 @@ namespace ScumMiniMap {
                 int top = 0;
                 stack[top++] = i;
                 lab[i] = cid;
-                int size = 0;
+                int size = 0, farthest = 0;
+                double sx = 0, sy = 0; int sampled = 0;
                 bool touchesRing = false, sameComponent = false;
                 while (top > 0) {
                     int cur = stack[--top];
@@ -1806,6 +1837,8 @@ namespace ScumMiniMap {
                     int rx = x2 - radius, ry = y2 - radius;
                     int d2 = rx * rx + ry * ry;
                     if (d2 > disc * disc && d2 <= (disc + 2) * (disc + 2)) touchesRing = true;
+                    if (d2 > farthest) farthest = d2;
+                    if (d2 >= 25 && d2 <= 100) { sx += rx; sy += ry; sampled++; }
                     if (full[cur] == targetComponent) sameComponent = true;
                     for (int k = 0; k < 8; k++) {
                         int nx = x2 + NeighborX[k], ny = y2 + NeighborY[k];
@@ -1817,12 +1850,29 @@ namespace ScumMiniMap {
                         stack[top++] = ni;
                     }
                 }
-                if (size >= 4 && touchesRing && sameComponent) {
-                    arms++;
-                    if (arms >= 3) return 3;
-                }
+                if (size < 4 || !touchesRing || !sameComponent || farthest < reach2 || sampled == 0) continue;
+                double mx = sx / sampled * cellX, my = sy / sampled * cellY, length = Math.Sqrt(mx * mx + my * my);
+                if (length < 1e-6) continue;
+                found.Add(new double[] { mx / length, my / length });
             }
-            return arms;
+            // Merge arms pointing the same way (a wide road can split into parallel raster lines).
+            double mergeCos = Math.Cos(JunctionArmMergeDegrees * Math.PI / 180.0);
+            // Repeat until stable: a merged direction can move within 30 degrees of another arm.
+            var merged = new List<double[]>(found);
+            for (bool changed = true; changed; ) {
+                changed = false;
+                for (int a = 0; a < merged.Count && !changed; a++)
+                    for (int c = a + 1; c < merged.Count && !changed; c++) {
+                        double[] p = merged[a], q = merged[c];
+                        if (p[0] * q[0] + p[1] * q[1] <= mergeCos) continue;
+                        double ux = p[0] + q[0], uy = p[1] + q[1], ul = Math.Sqrt(ux * ux + uy * uy);
+                        merged[a] = new double[] { ux / ul, uy / ul };
+                        merged.RemoveAt(c);
+                        changed = true;
+                    }
+            }
+            if (directions != null) directions.AddRange(merged);
+            return merged.Count;
         }
 
 

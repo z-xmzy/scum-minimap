@@ -8,6 +8,8 @@ foreach ($check in @(
     'tests\Test-Threading.ps1',
     'tests\Test-SquadState.ps1',
     'tests\Test-SquadRoutePlanner.ps1',
+    'tests\Test-RouteTrim.ps1',
+    'tests\Test-FlightDetector.ps1',
     'tests\Test-MapObjectLocalization.ps1',
     'tests\Test-SpawnCart.ps1',
     'tests\Test-AdminPlayers.ps1',

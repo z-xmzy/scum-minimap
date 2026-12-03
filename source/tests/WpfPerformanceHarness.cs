@@ -268,7 +268,7 @@ class WpfPreviewHarness {
    }
    Check(!((Window)Field(runtime,"tactical")).ShowActivated,"Diagnostic full-map checks do not take desktop focus");
    var mapWindow=(Window)Field(runtime,"tactical");mapWindow.WindowStartupLocation=WindowStartupLocation.Manual;mapWindow.Left=-32000;mapWindow.Top=-32000;
-   Check(mapWindow.AllowsTransparency&&((SolidColorBrush)mapWindow.Background).Color.A==0,"Tactical window permits real desktop transparency");
+   Check((mapWindow.AllowsTransparency||(bool)Field(runtime,"tacticalComposed"))&&((SolidColorBrush)mapWindow.Background).Color.A==0,"Tactical window permits real desktop transparency");
    var sidebarToggle=Children(mapWindow).OfType<Button>().Single(b=>(b.Content as string)=="›");var mapGrid=(Grid)mapWindow.Content;
    Check(Children(mapWindow).OfType<Button>().Count(b=>(b.Content as string)=="×")==1&&Children(mapWindow).OfType<Button>().Single(b=>(b.Content as string)=="×").Margin.Top==12&&sidebarToggle.Margin.Top==54,"Only one map close button remains, above the sidebar toggle");
    Check((string)sidebarToggle.ToolTip=="Collapse sidebar","Expanded sidebar tooltip describes its collapse action");

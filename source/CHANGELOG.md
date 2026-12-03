@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.8.0] - 2026-12-03
+
+- 开飞机识别：离地 25 米以上、速度 18 m/s 以上持续 2.5 秒就当作在飞，落地停稳后自动恢复。飞行时导航改为直线指向目的地，路口语音暂停，不记录轨迹学习；小地图和队友那边的自己显示成小飞机图标（老版本的队友仍看到箭头，不会断线）。Flight detection: above 25 m ground clearance at 18 m/s or more for 2.5 s counts as flying. While flying, navigation draws a straight line to the destination, junction voice is paused, route learning is skipped, and you and flying teammates are drawn as a small plane (older versions still see an arrow).
+- 「私密位置」改为「小队」：没加入时只显示「加入小队 / 创建小队」，每人只能在一个小队里，用小队码加入；加入后列出成员（队长在最上面），可以退出小队（队长退出即解散），可以打开「隐藏我的位置」让队友看不到你、你仍能看到队友。队长可以改所有成员的名字和颜色，成员只能改自己的。设置里的「群组与路线」改名「小队与路线」。Private positions are now Squads: create or join one squad with a squad code, see members with the leader on top, leave (the leader leaving disbands it), and hide your own position while still seeing teammates. The leader can rename and recolour every member; members can change only their own name and colour.
+- 大地图打开时按 TAB 不再关闭地图（TAB 打开游戏背包，但游戏地图不会关）。Tab no longer closes the map: it opens the SCUM inventory but leaves the game map open.
+- 游戏里显示鼠标指针时（给箱子、车辆命名打字、背包、菜单）按 M 不再打开地图，也就不会把复制坐标的按键打进输入框。M no longer opens the map while SCUM shows its cursor (naming a box or vehicle, inventory, menus), so the coordinate copy is never typed into a text box.
+- 语音：路口只在 200 米和即将到达时各提示一次，中文整句按模板「前方200米（十字）路口左转/右转/直行进入小路/大路/越野路段」「即将左转进入小路」；「土路」改称「小路」；走反方向时提示「您已偏航，请掉头」；「继续直行」每段路只说一次。Voice: each junction is announced only at 200 m and just before it; Mandarin uses whole-sentence prompts; the wrong-way warning says 您已偏航，请掉头; "continue straight" is said once per stretch.
+- 路口识别更准：岔路必须真的延伸 36 米以上（不再把路边空地、车道口、短支路当路口）；按每条岔路的方向判断左转/右转/直行，路线必须真的从一条岔路进、另一条出；顺着主路拐弯不再报转弯；十字路口直行也会提示；桥面附近要桥梁路网和平面路网都确认才算路口。Junction detection: arms must reach 36 m, the route must enter and leave through two real arms, following a bending main road is not a turn, crossroads are announced even straight on.
+- 降低对游戏帧率的影响：死亡画面检测只在鼠标指针出现时才截屏（正常跑图时不再每 0.75 秒截一次大半个画面）。The death-screen detector now captures the screen only while the mouse cursor is shown, instead of every 0.75 s during normal play.
+- 判断前台是否为 SCUM 时按窗口缓存结果，不再每秒做几十次全系统进程快照（准星、背包检测、焦点判断都受益）。Game-window checks are cached per window instead of taking a full process snapshot dozens of times a second.
+- 没有在播报时不再每帧唤醒语音线程。The voice thread is no longer woken every frame while nothing is playing.
+- 不再打开 SCUM 进程的句柄：队友位置保留、随游戏自动关闭、旧版更新器只读进程列表；增量更新结束导航进程时跳过 SCUM 和 BattlEye，并改用只查询路径的权限。MiniMap no longer opens the SCUM process; the incremental updater skips the game and BattlEye and reads other paths with query-only access.
+- 小队窗口保存名字、换颜色时，不会再因为后台正在向中继拉成员名单而卡住界面。Saving a squad name or colour no longer freezes the interface while a roster request waits on the relay.
+- 队友断线重连后，最多约 1 秒就恢复成原来的队友（之前要等到 5 秒一次的成员名单刷新，期间会像新玩家一样闪一下）。A teammate who reconnects is matched back to their member entry within about a second instead of up to 5 s.
+- 启动时清理更新留在临时文件夹里的旧更新器副本和安装包；automatic.log 超过 1 MB 自动轮换，多线程写入不再丢行。Old updater copies and installers in the temporary folder are removed at startup; automatic.log rolls over at 1 MB.
+
 ## [2.7.2] - 2026-11-28
 
 - 大地图滚轮缩放更顺滑：从 1 倍放大时不再每一帧重画全部图标和文字（之前 1 倍时的透明预览图用不上，改为提前备好一张不透明预览图）。Smoother wheel zoom on the main map: zooming in from 1x no longer redraws every icon and label each frame.
@@ -231,8 +247,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Restore right-click Admin commands and Teleport here in the tactical map, using the current admin sender, busy/focus gates and clicked coordinates. Map teleport previews disclose that terrain height is unavailable (Z=0).
 - Fix destination partial-edge optimization, shorter alternatives on the same edge and direction selection on closed splines.
 
-## [Unreleased]
+## [2.8.0] - 2026-12-03
 
+- 开飞机识别：离地 25 米以上、速度 18 m/s 以上持续 2.5 秒就当作在飞，落地停稳后自动恢复。飞行时导航改为直线指向目的地，路口语音暂停，不记录轨迹学习；小地图和队友那边的自己显示成小飞机图标（老版本的队友仍看到箭头，不会断线）。Flight detection: above 25 m ground clearance at 18 m/s or more for 2.5 s counts as flying. While flying, navigation draws a straight line to the destination, junction voice is paused, route learning is skipped, and you and flying teammates are drawn as a small plane (older versions still see an arrow).
+- 「私密位置」改为「小队」：没加入时只显示「加入小队 / 创建小队」，每人只能在一个小队里，用小队码加入；加入后列出成员（队长在最上面），可以退出小队（队长退出即解散），可以打开「隐藏我的位置」让队友看不到你、你仍能看到队友。队长可以改所有成员的名字和颜色，成员只能改自己的。设置里的「群组与路线」改名「小队与路线」。Private positions are now Squads: create or join one squad with a squad code, see members with the leader on top, leave (the leader leaving disbands it), and hide your own position while still seeing teammates. The leader can rename and recolour every member; members can change only their own name and colour.
 - Retain Test-only solid/transparent launchers for renderer comparisons; normal releases continue to use the transparent tactical window.
 
 ## [2.3.14] - 2026-10-20

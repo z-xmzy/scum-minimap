@@ -602,6 +602,90 @@ namespace ScumMiniMap {
             return clusters >= 3;
         }
 
+        const double JunctionApproachMeters = 30.0;
+        const double JunctionArmMatchDegrees = 45.0;
+        const double JunctionStraightDegrees = 30.0;
+        const double JunctionForkDegrees = 35.0;
+        // The road the route is on may bend up to this much through a junction and still be "straight on".
+        const double JunctionContinueDegrees = 45.0;
+        sealed class JunctionScratch {
+            internal readonly byte[] Road = new byte[JunctionWindowCells];
+            internal readonly int[] Full = new int[JunctionWindowCells];
+            internal readonly int[] Lab = new int[JunctionWindowCells];
+            internal readonly int[] Stack = new int[JunctionWindowCells];
+            internal readonly List<double[]> Arms = new List<double[]>(6);
+            internal readonly Dictionary<int, int> BridgeArms = new Dictionary<int, int>();
+        }
+        static double[] UnitMeters(PointF from, PointF to) {
+            double x = (to.X - from.X) * 15216.18, y = (to.Y - from.Y) * 15236.18, l = Math.Sqrt(x * x + y * y);
+            return l < 1e-6 ? null : new double[] { x / l, y / l };
+        }
+        // Signed angle from a to b in degrees: negative = left, positive = right (map orientation,
+        // the same sign as RouteTurnAtArc and VoiceNavigator).
+        static double SignedDegrees(double[] a, double[] b) {
+            return Math.Atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) * 180.0 / Math.PI;
+        }
+
+        internal JunctionInfo DescribeJunction(PointF before, PointF at, PointF after, int layer) {
+            return DescribeJunction(before, at, after, layer, new JunctionScratch());
+        }
+
+        // Classifies the route's decision at a junction from the road arms around it. Returns
+        // null when the route does not enter and leave through two different real arms there
+        // (a bend, a wide road, a parking area or a driveway: nothing to announce).
+        JunctionInfo DescribeJunction(PointF before, PointF at, PointF after, int layer, JunctionScratch scratch) {
+            if (!isLoaded) return null;
+            double[] back = UnitMeters(at, before), forward = UnitMeters(at, after);
+            if (back == null || forward == null) return null;
+            // Near bridges the 3D road graph must show a junction too: the flat raster merges a
+            // deck with the road beneath it. The raster arms then still decide the action, so a
+            // bend on a bridge or along its approach is not announced.
+            bool bridge = UsesBridgeTopology(at, layer);
+            if (bridge && BridgeJunctionArms(at, layer, false, scratch.BridgeArms) < 3) return null;
+            GridLevel fine = levels[LevelFine];
+            if (fine == null) return null;
+            int cell = NearestRoadCell(fine, at.X, at.Y);
+            if (cell < 0) return null;
+            List<double[]> arms = scratch.Arms;
+            int count = ArmsAtWindow(fine, cell % fine.Width, cell / fine.Width, scratch.Road, scratch.Full, scratch.Lab, scratch.Stack, arms);
+            if (count < 3) return null;
+            double matchCos = Math.Cos(JunctionArmMatchDegrees * Math.PI / 180.0);
+            int incoming = -1, outgoing = -1;
+            double bestIn = matchCos, bestOut = matchCos;
+            for (int i = 0; i < arms.Count; i++) {
+                double dotIn = arms[i][0] * back[0] + arms[i][1] * back[1];
+                if (dotIn >= bestIn) { bestIn = dotIn; incoming = i; }
+            }
+            for (int i = 0; i < arms.Count; i++) {
+                if (i == incoming) continue;
+                double dotOut = arms[i][0] * forward[0] + arms[i][1] * forward[1];
+                if (dotOut >= bestOut) { bestOut = dotOut; outgoing = i; }
+            }
+            if (incoming < 0 || outgoing < 0) return null;
+            double[] ahead = { -arms[incoming][0], -arms[incoming][1] };
+            double taken = SignedDegrees(ahead, arms[outgoing]);
+            var info = new JunctionInfo { Arms = count, Crossroads = count >= 4 && !bridge, ArmDirections = arms.ToArray() };
+            if (Math.Abs(taken) >= 150) { info.Action = JunctionAction.UTurn; return info; }
+            double fork = double.NaN, nearestOther = double.MaxValue;
+            for (int i = 0; i < arms.Count; i++) {
+                if (i == incoming || i == outgoing) continue;
+                double other = SignedDegrees(ahead, arms[i]);
+                nearestOther = Math.Min(nearestOther, Math.Abs(other));
+                if (Math.Abs(other) <= JunctionForkDegrees && (double.IsNaN(fork) || Math.Abs(other) < Math.Abs(fork))) fork = other;
+            }
+            if (Math.Abs(taken) <= JunctionForkDegrees && !double.IsNaN(fork) && Math.Abs(taken) + 10 >= Math.Abs(fork)) {
+                // Two roads leave close to straight ahead and ours is not clearly the straighter
+                // one: say which side of the pair to take.
+                info.Fork = true; info.Action = taken < fork ? JunctionAction.Left : JunctionAction.Right;
+            } else if (Math.Abs(taken) < JunctionStraightDegrees
+                || (Math.Abs(taken) < JunctionContinueDegrees && nearestOther >= Math.Max(60, Math.Abs(taken) + 30))) {
+                // Straight on, or following the road where it bends and a side road leaves
+                // at a clear angle: nothing to do (announced only at a crossroads).
+                info.Action = JunctionAction.Straight;
+            } else info.Action = taken < 0 ? JunctionAction.Left : JunctionAction.Right;
+            return info;
+        }
+
         internal int[] BuildJunctionIndices(List<PointF> polyline, bool startConnector, bool endConnector) {
             return BuildRouteJunctionIndices(polyline, startConnector, endConnector, null);
         }
@@ -618,13 +702,14 @@ namespace ScumMiniMap {
             double roadEnd = endConnector ? dists[count - 2] : total;
             if (roadEnd - roadStart < 80.0) return new int[0];
             // Per-route scratch (locals => thread-safe; no per-candidate allocations).
-            byte[] armsRoad = new byte[JunctionWindowCells];
-            int[] armsFull = new int[JunctionWindowCells];
-            int[] armsLab = new int[JunctionWindowCells];
-            int[] armsStack = new int[JunctionWindowCells];
+            var scratch = new JunctionScratch();
+            byte[] armsRoad = scratch.Road;
+            int[] armsFull = scratch.Full;
+            int[] armsLab = scratch.Lab;
+            int[] armsStack = scratch.Stack;
             byte[] ring = new byte[13 * 13];
             int[] ringStack = new int[13 * 13];
-            var bridgeArms = new Dictionary<int, int>();
+            var bridgeArms = scratch.BridgeArms;
             Func<PointF, int, bool, int> countArms = (point, layer, exact) => {
                 if (layers != null && UsesBridgeTopology(point, layer))
                     return BridgeJunctionArms(point, layer, exact, bridgeArms);
@@ -632,22 +717,21 @@ namespace ScumMiniMap {
                     ? TopologicalArmsAtExact(point.X, point.Y, armsRoad, armsFull, armsLab, armsStack)
                     : TopologicalArmsAt(point.X, point.Y, armsRoad, armsFull, armsLab, armsStack);
             };
+            // A cue needs the route to enter and leave through two real arms, and either to
+            // turn there or to cross a crossroads (straight on at a crossroads is announced too).
+            Func<List<PointF>, double[], List<int>, double, bool> isCue = (line, arcs, lineLayers, arc) => {
+                PointF at = PointAtArc(line, arcs, arc);
+                int layer = RouteLayerAtArc(arcs, lineLayers, arc);
+                JunctionInfo info = DescribeJunction(PointAtArc(line, arcs, arc - JunctionApproachMeters), at,
+                    PointAtArc(line, arcs, arc + JunctionApproachMeters), layer, scratch);
+                return info != null && (info.Action != JunctionAction.Straight || info.Crossroads);
+            };
             // 1) 4 m candidate scan on the road section with pre-filter + arm test.
             List<double> hits = new List<double>(8);
             DebugJunctionCandidates = 0;
             DebugJunctionPrefilterPass = 0;
             DebugJunctionArmsCalls = 0;
             double firstArc = roadStart + 8.0, lastArc = roadEnd - 8.0;
-            if (layers != null) {
-                // No later sample can become a cue without both the turn and the exact arms.
-                lastArc = firstArc + Math.Floor((lastArc - firstArc) / JunctionSampleStep) * JunctionSampleStep;
-                for (; lastArc >= firstArc; lastArc -= JunctionSampleStep) {
-                    if (Math.Abs(RouteTurnAtArc(polyline, dists, lastArc)) < JunctionTurnMinDegrees) continue;
-                    PointF point = PointAtArc(polyline, dists, lastArc);
-                    int layer = RouteLayerAtArc(dists, layers, lastArc);
-                    if (!UsesBridgeTopology(point, layer) || countArms(point, layer, true) >= 3) break;
-                }
-            }
             double clusterEnd = double.NegativeInfinity;
             for (double arc = firstArc; arc <= lastArc; arc += JunctionSampleStep) {
                 DebugJunctionCandidates++;
@@ -673,15 +757,18 @@ namespace ScumMiniMap {
                 int last = index;
                 while (last + 1 < hits.Count && hits[last + 1] - hits[index] <= JunctionMergeArc) last++;
                 double bestArc = -1;
-                double bestAbsTurn = 0;
+                double bestAbsTurn = -1;
+                var straightCues = new List<double>();
                 for (int k = index; k <= last; k++) {
                     double absTurn = Math.Abs(RouteTurnAtArc(polyline, dists, hits[k]));
-                    if (absTurn < JunctionTurnMinDegrees || absTurn <= bestAbsTurn) continue;
-                    PointF candidatePoint = PointAtArc(polyline, dists, hits[k]);
-                    if (countArms(candidatePoint, RouteLayerAtArc(dists, layers, hits[k]), true) < 3) continue;
+                    if (absTurn <= bestAbsTurn && absTurn >= JunctionTurnMinDegrees) continue;
+                    if (!isCue(polyline, dists, layers, hits[k])) continue;
+                    if (absTurn < JunctionTurnMinDegrees) { straightCues.Add(hits[k]); continue; }
                     bestAbsTurn = absTurn;
                     bestArc = hits[k];
                 }
+                // Straight across a crossroads: the middle accepted sample is the crossing itself.
+                if (bestArc < 0 && straightCues.Count > 0) bestArc = straightCues[straightCues.Count / 2];
                 if (bestArc >= 0) cueArcs.Add(bestArc);
                 index = last + 1;
             }
@@ -730,8 +817,7 @@ namespace ScumMiniMap {
             for (int i = 0; i < indices.Count; i++) {
                 int v = indices[i];
                 if (v <= 0 || v >= work.Count - 1) continue;
-                if (Math.Abs(RouteTurnAtArc(work, finalArcs, finalArcs[v])) < JunctionTurnMinDegrees) continue;
-                if (countArms(work[v], workLayers == null ? 0 : workLayers[v], true) < 3) continue;
+                if (!isCue(work, finalArcs, workLayers, finalArcs[v])) continue;
                 kept.Add(v);
             }
             if (kept.Count == 0) return new int[0];

@@ -48,5 +48,41 @@ class SquadRoutePlannerTests {
         using(var entered=new ManualResetEvent(false))using(var release=new ManualResetEvent(false)) {
             var planner=new SquadRoutePlanner((a,b)=> { entered.Set();release.WaitOne(3000);return Route(a,b); });planner.Update(new PointF(.1f,.1f),stops);Check(entered.WaitOne(3000),"Disposal fixture starts a route search");planner.Dispose();release.Set();Thread.Sleep(200);Check(planner.Plan==null&&!planner.Busy,"Closing the app cannot publish late route results");
         }
+        {
+            // Moving players re-plan with the same stops: the shown plan stays and fixed legs are reused.
+            SquadRoutePlanner.ClearLegCache();
+            int calls=0;Func<PointF,PointF,RoadRouteMode,Func<bool>,double?,double?,RoadRoute> shared=(a,b,m,current,z,endZ)=> { Interlocked.Increment(ref calls);return Route(a,b); };
+            using(var planner=new SquadRoutePlanner(shared,true)) {
+                planner.UpdateAtHeight(new PointF(.1f,.1f),stops,RoadRouteMode.Shortest,null);Await(()=>planner.Plan!=null);
+                Check(calls==3,"First shared plan calculates every leg");
+                var shown=planner.Plan;planner.UpdateAtHeight(new PointF(.11f,.11f),stops,RoadRouteMode.Shortest,null);
+                Check(object.ReferenceEquals(planner.Plan,shown)&&!planner.Busy,"An origin-only update keeps the previous plan on screen instead of clearing it");
+                Await(()=>!object.ReferenceEquals(planner.Plan,shown));
+                Check(calls==4&&planner.Plan.Legs[0][0]==new PointF(.11f,.11f),"Only the player's own leg is searched again; legs between fixed stops come from the cache");
+                planner.UpdateAtHeight(new PointF(.11f,.11f),new[]{stops[0],stops[2]},RoadRouteMode.Shortest,null);
+                Check(planner.Plan==null&&planner.Busy,"Changed stops clear the old plan");
+            }
+            using(var planner=new SquadRoutePlanner(shared,true)) {
+                int before=calls;planner.UpdateAtHeight(null,stops,RoadRouteMode.Shortest,null);Await(()=>planner.Plan!=null);
+                Check(calls==before,"Another planner with the same stops reuses the shared legs");
+            }
+            SquadRoutePlanner.ClearLegCache();
+        }
+        using(var entered=new ManualResetEvent(false))using(var release=new ManualResetEvent(false)) {
+            // A slow fixed leg is finished, not cancelled, when the newer request still needs it.
+            SquadRoutePlanner.ClearLegCache();
+            int calls=0;bool cancelled=false;
+            Func<PointF,PointF,RoadRouteMode,Func<bool>,double?,double?,RoadRoute> slow=(a,b,m,current,z,endZ)=> {
+                if(Interlocked.Increment(ref calls)==1) { entered.Set();release.WaitOne(3000);if(!current())cancelled=true; }
+                return Route(a,b);
+            };
+            using(var planner=new SquadRoutePlanner(slow,true)) {
+                planner.UpdateAtHeight(null,stops,RoadRouteMode.Shortest,null);Check(entered.WaitOne(3000),"Slow-leg fixture starts its first fixed leg");
+                planner.UpdateAtHeight(new PointF(.1f,.1f),stops,RoadRouteMode.Shortest,null);release.Set();
+                Await(()=>planner.Plan!=null&&planner.Plan.HasOrigin);
+                Check(!cancelled&&calls==3,"A fixed leg survives a newer request that still contains it and is not searched twice");
+            }
+            SquadRoutePlanner.ClearLegCache();
+        }
     }
 }

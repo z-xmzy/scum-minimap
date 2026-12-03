@@ -160,8 +160,10 @@ namespace ScumMiniMap {
         // regardless of the language used for its label. Sample just that
         // narrow strip from the foreground game window; never OCR or retain it.
         internal static bool HasSelectedTopNavigationTab(IntPtr gameWindow) {
-            if(gameWindow==IntPtr.Zero || GetForegroundWindow()!=gameWindow || !IsGameWindow(gameWindow)) return false;
-            return InventoryInputActive(IsCursorVisible(),()=>DetectSelectedTopNavigationTab(gameWindow));
+            // Cheap checks first: during normal gameplay the cursor is hidden, so the
+            // process identity and the screen sample are never needed.
+            if(gameWindow==IntPtr.Zero || GetForegroundWindow()!=gameWindow) return false;
+            return InventoryInputActive(IsCursorVisible(),()=>IsGameWindow(gameWindow) && DetectSelectedTopNavigationTab(gameWindow));
         }
 
         internal static bool InventoryInputActive(bool cursorVisible,Func<bool> detectSelectedTab) {
@@ -415,18 +417,6 @@ namespace ScumMiniMap {
 
 
 
-        static uint cachedPid;
-
-
-
-        static bool cachedGame;
-
-
-
-        static long cacheUntil;
-
-
-
         static readonly uint currentProcessId=ReadCurrentProcessId();
 
 
@@ -474,16 +464,39 @@ namespace ScumMiniMap {
             IntPtr fg=GetForegroundWindow();
             if(fg==IntPtr.Zero) return false;
             uint pid; GetWindowThreadProcessId(fg,out pid);
-            // Process identity is revalidated after the short foreground cache expires.
+            return pid!=0 && WindowBelongsToGame(fg,pid);
+        }
+
+        internal static bool IsScumProcessName(string name) {
+            return string.Equals(name,"SCUM",StringComparison.OrdinalIgnoreCase) || string.Equals(name,"SCUM-Win64-Shipping",StringComparison.OrdinalIgnoreCase);
+        }
+
+        // On .NET Framework every Process.ProcessName read takes a snapshot of all
+        // processes and threads. The crosshair, inventory and focus checks ask many
+        // times a second, so remember the answer per window: while a window exists
+        // its owning process cannot change, so (window, pid) identifies it. Entries
+        // are still revalidated every few seconds. Never opens a process handle.
+        sealed class WindowIdentity { internal IntPtr Window;internal uint Pid;internal bool Game;internal long Until; }
+        static readonly object windowIdentityGate=new object();
+        static readonly WindowIdentity[] windowIdentities=new WindowIdentity[8];
+        static int nextWindowIdentity;
+        internal static int ProcessNameLookups;
+        static bool WindowBelongsToGame(IntPtr window,uint pid) {
             long now=Stopwatch.GetTimestamp();
-            if(pid==cachedPid && now<cacheUntil)return cachedGame;
-            cachedPid=pid; cacheUntil=now+(Stopwatch.Frequency/4); // 250ms cache for instant focus detection
-            try { using (Process p=Process.GetProcessById((int)pid)) {
-                cachedGame=p.ProcessName.Equals("SCUM",StringComparison.OrdinalIgnoreCase) || p.ProcessName.Equals("SCUM-Win64-Shipping",StringComparison.OrdinalIgnoreCase);
-                if(cachedGame) knownGamePid=pid;
-                return cachedGame;
-            }} catch { cachedGame=false; }
-            return cachedGame;
+            lock(windowIdentityGate) {
+                foreach(var known in windowIdentities)
+                    if(known!=null && known.Window==window && known.Pid==pid && now<known.Until) return known.Game;
+            }
+            bool game=false;
+            try { using(Process p=Process.GetProcessById((int)pid)) game=IsScumProcessName(p.ProcessName); }
+            catch(Exception) { /* Exited or unreadable: not the game. */ }
+            Interlocked.Increment(ref ProcessNameLookups);
+            if(game) knownGamePid=pid;
+            lock(windowIdentityGate) {
+                windowIdentities[nextWindowIdentity]=new WindowIdentity { Window=window,Pid=pid,Game=game,Until=now+Stopwatch.Frequency*5 };
+                nextWindowIdentity=(nextWindowIdentity+1)%windowIdentities.Length;
+            }
+            return game;
         }
 
         static long gameRunningUntil;static bool gameRunning;
@@ -492,7 +505,8 @@ namespace ScumMiniMap {
         internal static bool GameProcessRunning() {
             long now=Stopwatch.GetTimestamp();if(now<gameRunningUntil)return gameRunning;
             gameRunningUntil=now+Stopwatch.Frequency*2;bool running=false;uint pid=knownGamePid;
-            if(pid!=0)try { using(Process p=Process.GetProcessById((int)pid))running=!p.HasExited&&(p.ProcessName.Equals("SCUM",StringComparison.OrdinalIgnoreCase)||p.ProcessName.Equals("SCUM-Win64-Shipping",StringComparison.OrdinalIgnoreCase)); } catch { running=false; }
+            // Process list only: HasExited would open a handle to the protected game.
+            if(pid!=0)try { using(Process p=Process.GetProcessById((int)pid))running=IsScumProcessName(p.ProcessName); } catch { running=false; }
             if(!running)foreach(string name in new[]{"SCUM-Win64-Shipping","SCUM"}) {
                 Process[] found;try { found=Process.GetProcessesByName(name); } catch { continue; }
                 foreach(var p in found) { if(!running) { running=true;knownGamePid=(uint)p.Id; }p.Dispose(); }
@@ -525,7 +539,7 @@ namespace ScumMiniMap {
             // Only deliver the user's closing map press to the SCUM window that opened it.
             if(window==IntPtr.Zero||!IsWindow(window))return;
             uint pid;GetWindowThreadProcessId(window,out pid);
-            try { using(var process=Process.GetProcessById((int)pid))if(!process.ProcessName.Equals("SCUM",StringComparison.OrdinalIgnoreCase)&&!process.ProcessName.Equals("SCUM-Win64-Shipping",StringComparison.OrdinalIgnoreCase))return; } catch { return; }
+            if(pid==0||!WindowBelongsToGame(window,pid))return;
             if(!SetForegroundWindow(window))return;
             for(int i=0;i<50&&(GetAsyncKeyState(key)&0x8000)!=0;i++)await Task.Delay(10);
             if(GetForegroundWindow()!=window||(GetAsyncKeyState(key)&0x8000)!=0||IsAltOrTabOrWinDown())return;
@@ -593,15 +607,7 @@ namespace ScumMiniMap {
 
 
 
-            try { using(Process p=Process.GetProcessById((int)pid)) {
-
-
-
-                return p.ProcessName.Equals("SCUM",StringComparison.OrdinalIgnoreCase) || p.ProcessName.Equals("SCUM-Win64-Shipping",StringComparison.OrdinalIgnoreCase);
-
-
-
-            } } catch { return false; }
+            return pid!=0 && WindowBelongsToGame(window,pid);
 
 
 

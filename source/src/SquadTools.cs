@@ -162,8 +162,9 @@ namespace ScumMiniMap {
             // Squad: connection, pings, players.
             var squadPage=pages[1];
             var hero=new DockPanel();var heroIcon=WpfKit.IconTile("users",null,44);heroIcon.Margin=new Thickness(0,0,16,0);heroIcon.VerticalAlignment=VerticalAlignment.Top;DockPanel.SetDock(heroIcon,Dock.Left);hero.Children.Add(heroIcon);
-            var heroText=new StackPanel();heroText.Children.Add(WpfKit.Strong(S("PrivatePositions"),16));var heroHelp=WpfKit.Help(S("SquadConnectHelp"),13);heroHelp.Margin=new Thickness(0,4,0,12);heroText.Children.Add(heroHelp);
-            heroText.Children.Add(WpfKit.Primary(S("SetupOpenSharing"),ShowPrivatePositions,"share-2"));hero.Children.Add(heroText);squadPage.Children.Add(WpfKit.Card(hero,new Thickness(20,18,20,18)));
+            var heroText=new StackPanel();heroText.Children.Add(WpfKit.Strong(S("TabSquad"),16));var heroHelp=WpfKit.Help(S("SquadConnectHelp"),13);heroHelp.Margin=new Thickness(0,4,0,12);heroText.Children.Add(heroHelp);
+            var openSquad=WpfKit.Primary(S(relayGroups==null||relayGroups.Current==null?"SquadJoin":"SquadOpenPage"),()=> { if(relayGroups==null||relayGroups.Current==null)ShowSquadEntry(false);else ShowPrivatePositions(); },"users");
+            heroText.Children.Add(openSquad);hero.Children.Add(heroText);squadPage.Children.Add(WpfKit.Card(hero,new Thickness(20,18,20,18)));
             var pingRow=new UniformGrid { Columns=3 };var pingButtons=new List<Button>();string[] keys={"PingDanger","PingLoot","PingPickup"};string[] pingIcons={"triangle-alert","package","hand"};
             for(int i=0;i<3;i++) {
                 int k=i;var ping=new Button { Content=S(keys[i]),Tag="squad-ping-"+i,MinHeight=76,Margin=new Thickness(i==0?0:4,0,i==2?0:4,0),Padding=new Thickness(8,10,8,10),FontSize=13,BorderThickness=new Thickness(1) };
@@ -175,7 +176,7 @@ namespace ScumMiniMap {
             var players=new StackPanel();squadPage.Children.Add(WpfKit.Section(S("SharedPlayers"),players));string playerIdentity=null;
             AddPlayers(players,false,false);if(players.Children.Count==0)players.Children.Add(WpfKit.Empty(S("PlayerWaiting"),"users"));
             Action update=()=> {
-                redraw();bool ready=CanSendPing();foreach(var ping in pingButtons)ping.IsEnabled=ready;
+                redraw();openSquad.Content=S(relayGroups==null||relayGroups.Current==null?"SquadJoin":"SquadOpenPage");bool ready=CanSendPing();foreach(var ping in pingButtons)ping.IsEnabled=ready;
                 string identity=string.Join(";",playerRoster.Select(p=>p.Id+":"+p.Name+":"+(p.Position!=null)+":"+PlayerVisibility(p.Id)))+"|"+followingPeer;
                 if(identity!=playerIdentity) { playerIdentity=identity;players.Children.Clear();AddPlayers(players,false,false);if(players.Children.Count==0)players.Children.Add(WpfKit.Empty(S("PlayerWaiting"),"users")); }
                 foreach(var label in SquadPlayerLabels(players)) { var peer=playerRoster.FirstOrDefault(p=>p.Id==(string)label.Tag);if(peer!=null)label.Text=PeerStatus(peer); }

@@ -77,8 +77,15 @@ try {
     $embedded += '/resource:' + (Join-Path $pack 'detect_zones.py') + ',detect_zones.py'
     $embedded += @(& (Join-Path $PSScriptRoot 'Get-VoiceResources.ps1'))
     $exe = Join-Path $stage $exeName
-    & $compiler /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 @defines @embedded "/out:$exe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Accessibility.dll "/reference:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll" "/reference:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll" "/reference:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" /reference:System.Xaml.dll /reference:System.IO.Compression.dll "/win32icon:$res\App-Icon.ico" "/win32manifest:$executionManifest" @sources
-    if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
+    # The embedded voice clips make the argument list longer than Windows allows on a command
+    # line, so the compiler reads its arguments from a response file (one quoted argument per line).
+    $compileArguments = @('/nologo','/codepage:65001','/optimize+','/target:winexe','/platform:x64') + $defines + $embedded + @("/out:$exe",'/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll','/reference:Accessibility.dll',"/reference:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll","/reference:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll","/reference:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll",'/reference:System.Xaml.dll','/reference:System.IO.Compression.dll',"/win32icon:$res\App-Icon.ico","/win32manifest:$executionManifest") + $sources
+    $responseFile = Join-Path $stage 'compile.rsp'
+    [IO.File]::WriteAllLines($responseFile, @($compileArguments | ForEach-Object { '"' + $_ + '"' }), [Text.UTF8Encoding]::new($true))
+    & $compiler "@$responseFile"
+    $compileExit = $LASTEXITCODE
+    Remove-Item -LiteralPath $responseFile
+    if ($compileExit -ne 0) { throw 'Application compilation failed.' }
     Remove-Item -LiteralPath $stampedPath
     Remove-Item -LiteralPath $assetManifest
     # Verify the same packaged entry point in a fresh STA host. Launching the EXE

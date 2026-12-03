@@ -65,6 +65,10 @@ namespace ScumMiniMap {
         public PointF TargetPoint;
         public PointF[] Polyline; // Full route including entry/exit or just road path
         public int[] JunctionIndices=new int[0]; // Actual branch nodes along Polyline, not geometry bends.
+        // Surface runs along Polyline: run k starts SurfaceArcs[k] metres from Polyline[0] (the first at 0).
+        // Unknown means off-road. Empty when the router did not classify the route.
+        public double[] SurfaceArcs=new double[0];
+        public RoadSurface[] SurfaceKinds=new RoadSurface[0];
         public double TotalDistanceMeters;
         public double RoadDistanceMeters;
         public double EntryDistanceMeters;

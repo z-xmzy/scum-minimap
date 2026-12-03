@@ -5,9 +5,11 @@ using DrawingPoint=System.Drawing.PointF;
 
 namespace ScumMiniMap {
     internal sealed partial class WpfFieldConsoleRuntime {
-        readonly SquadRoutePlanner ownRoutePlanner=new SquadRoutePlanner(NavigationRouter.FindAtHeight);
-        readonly SquadRoutePlanner squadRoutePlanner=new SquadRoutePlanner(NavigationRouter.FindAtHeight);
-        sealed class RemoteRoute { internal string Signature;internal DrawingPoint? Origin;internal DateTime Requested;internal readonly SquadRoutePlanner Planner=new SquadRoutePlanner(NavigationRouter.FindAtHeight); }
+        readonly SquadRoutePlanner ownRoutePlanner=new SquadRoutePlanner(NavigationRouter.FindAtHeight,true);
+        readonly SquadRoutePlanner squadRoutePlanner=new SquadRoutePlanner(NavigationRouter.FindAtHeight,true);
+        sealed class RemoteRoute { internal string Signature;internal DrawingPoint? Origin;internal DateTime Requested;internal readonly SquadRoutePlanner Planner=new SquadRoutePlanner(NavigationRouter.FindAtHeight,true); }
+        // Routes planned before the world layers finish loading in the background are redone once they are ready.
+        static string RouteModeKey(RoadRouteMode mode) { return mode+(NavigationRouter.Ready?":":"~"); }
         readonly Dictionary<string,RemoteRoute> remoteRoutes=new Dictionary<string,RemoteRoute>(StringComparer.Ordinal);
         string ownRouteSignature,activeRouteSignature;DrawingPoint? ownPlanOrigin,activePlanOrigin;DateTime ownPlanRequested,activePlanRequested;
         static string StopSignature(SharedMapMarker[] stops) { return string.Join(";",stops.Select(m=>m.Id+":"+m.X.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+":"+m.Y.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+":"+m.Name)); }
@@ -53,14 +55,14 @@ namespace ScumMiniMap {
         }
         bool UsesOwnNavigationPlan { get { return activeSavedRoute==null&&activeStop==0&&activeStops.Length>0&&activeStops[0].OwnerId==null; } }
         void UpdateRoutePreviews() {
-            var now=DateTime.UtcNow;double? z;var origin=PlanningOrigin(out z);string layer=origin.HasValue?NavigationRouter.SurfaceGroup(origin.Value,z).ToString():"";var own=squad.Stops;string signature=engine.WpfRouteMode+":"+layer+":"+StopSignature(own);
+            var now=DateTime.UtcNow;double? z;var origin=PlanningOrigin(out z);string layer=origin.HasValue?NavigationRouter.SurfaceGroup(origin.Value,z).ToString():"";var own=squad.Stops;string signature=RouteModeKey(engine.WpfRouteMode)+layer+":"+StopSignature(own);
             if(own.Length==0) { if(ownRouteSignature!="")ownRoutePlanner.Clear();ownRouteSignature=""; }
             else if(signature!=ownRouteSignature||now-ownPlanRequested>=TimeSpan.FromSeconds(2)&&OriginChanged(ownPlanOrigin,origin)) {
                 ownRouteSignature=signature;ownPlanOrigin=origin;ownPlanRequested=now;ownRoutePlanner.UpdateAtHeight(origin,StopPoints(own),engine.WpfRouteMode,z);
             }
             if(activeStops.Length==0||UsesOwnNavigationPlan) { if(activeRouteSignature!=null)squadRoutePlanner.Clear();activeRouteSignature=null; }
             else {
-                var remaining=RemainingStops().ToArray();signature=engine.WpfRouteMode+":"+layer+":"+StopSignature(remaining);
+                var remaining=RemainingStops().ToArray();signature=RouteModeKey(engine.WpfRouteMode)+layer+":"+StopSignature(remaining);
                 if(remaining.Length>0&&(signature!=activeRouteSignature||now-activePlanRequested>=TimeSpan.FromSeconds(2)&&OriginChanged(activePlanOrigin,origin))) {
                     activeRouteSignature=signature;activePlanOrigin=origin;activePlanRequested=now;squadRoutePlanner.UpdateAtHeight(origin,StopPoints(remaining),engine.WpfRouteMode,z);
                 }
@@ -71,7 +73,7 @@ namespace ScumMiniMap {
                 string owner=route[0].OwnerId??"";if((PlayerVisibility(owner)&16)==0)continue;
                 string key=route[0].Id==SharedMapMarker.GpsId?owner+":gps":SquadState.RouteKey(route[0]);alive.Add(key);
                 var peer=playerRoster.FirstOrDefault(p=>p.Id==owner&&p.Position!=null);DrawingPoint? from=peer==null?(DrawingPoint?)null:PlanningPoint(peer.Position);
-                RemoteRoute remote;if(!remoteRoutes.TryGetValue(key,out remote))remoteRoutes[key]=remote=new RemoteRoute();signature=engine.WpfRouteMode+":"+(from.HasValue?NavigationRouter.SurfaceGroup(from.Value,peer.Position.Z):0)+":"+StopSignature(route);
+                RemoteRoute remote;if(!remoteRoutes.TryGetValue(key,out remote))remoteRoutes[key]=remote=new RemoteRoute();signature=RouteModeKey(engine.WpfRouteMode)+(from.HasValue?NavigationRouter.SurfaceGroup(from.Value,peer.Position.Z):0)+":"+StopSignature(route);
                 if(signature!=remote.Signature||now-remote.Requested>=TimeSpan.FromSeconds(2)&&OriginChanged(remote.Origin,from)) { remote.Signature=signature;remote.Origin=from;remote.Requested=now;remote.Planner.UpdateAtHeight(from,StopPoints(route),engine.WpfRouteMode,peer==null?(double?)null:peer.Position.Z); }
             }
             foreach(string key in remoteRoutes.Keys.Where(key=>!alive.Contains(key)).ToArray()) { remoteRoutes[key].Planner.Dispose();remoteRoutes.Remove(key); }

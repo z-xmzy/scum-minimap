@@ -22,7 +22,7 @@ class ThreadingTests {
         int count=0;
         using(var broken=new RelayGroupStore(Path.Combine(root,"failure"),null,0,null,(file,bytes)=> { count++;throw new IOException("Synthetic disk failure"); })) {
             bool failed=false;try { broken.Create("Synthetic squad"); }catch(IOException) { failed=true; }
-            Check(failed&&count==1&&broken.Groups.Length==1&&broken.Groups[0].Pending=="CREATE"&&broken.Sessions.Length==0,"Failed durable credential journaling fails closed before group management or connection");
+            Check(failed&&count==1&&broken.Groups.Length==0&&broken.Current==null&&broken.Sessions.Length==0,"Failed durable credential journaling fails closed before group management or connection and leaves no half-created squad");
         }
     }
     static void RouterShutdown() {

@@ -34,7 +34,29 @@ CLIPS={
     '10_make_a_u_turn.mp3':'请掉头',
     '12_you_have_arrived.mp3':'您已到达目的地',
     '13_recalculating.mp3':'正在重新规划路线',
+    # Optional surface-change clips (also the piece-by-piece fallback after a turn).
+    '14_onto_paved.mp3':'进入大路',
+    '15_onto_dirt.mp3':'进入小路',
+    '16_off_road.mp3':'进入越野路段',
+    # Wrong-way warning (VoicePacks.OffRouteClip).
+    '17_off_route.mp3':'您已偏航，请掉头',
 }
+# Whole-sentence junction prompts (VoicePacks.SentenceClips). Each junction is announced only
+# twice: 200 m ahead and just before it. Crossroads have no off-road variant.
+#   n_200_j_left_dirt.mp3 = 前方两百米路口左转进入小路
+#   n_200_x_straight_paved.mp3 = 前方两百米十字路口直行进入大路
+#   n_0_j_right_offroad.mp3 = 即将右转进入越野路段
+#   s_0_dirt.mp3 = 即将进入小路 (a surface change away from any junction)
+STAGES={'200_j':'前方两百米路口','200_x':'前方两百米十字路口','0_j':'即将'}
+ACTIONS={'left':'左转','right':'右转','straight':'直行'}
+SURFACES={'paved':'进入大路','dirt':'进入小路','offroad':'进入越野路段'}
+for st,stt in STAGES.items():
+    for a,at in ACTIONS.items():
+        CLIPS['n_%s_%s.mp3'%(st,a)]=stt+at
+        for k,kt in SURFACES.items():
+            if st=='200_x' and k=='offroad':continue
+            CLIPS['n_%s_%s_%s.mp3'%(st,a,k)]=stt+at+kt
+for k,kt in SURFACES.items():CLIPS['s_0_%s.mp3'%k]='即将'+kt
 async def main():
     voices={entry['ShortName'] for entry in await edge_tts.list_voices()}
     assert args.voice in voices,args.voice

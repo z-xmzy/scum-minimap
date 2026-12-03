@@ -326,6 +326,14 @@ namespace ScumMiniMap {
                 deathBannerState.Interrupt(); firstDeathBannerPosition=null;
             }
             nextDeathProbe=now.AddMilliseconds(750);
+            // The death screen asks the player to pick a respawn, so it shows the mouse
+            // cursor. While the cursor is hidden (normal play) skip the screen capture
+            // and count the sample as "no death screen", which also rearms detection.
+            if(!Native.IsCursorVisible()) {
+                lastDeathProbeCompleted=now;
+                ApplyDeathScreenSample(false,null,updated);
+                return;
+            }
             StartDeathBannerProbe();
         }
         void StartDeathBannerProbe() {

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace ScumMiniMap {
@@ -13,6 +14,8 @@ namespace ScumMiniMap {
         bool voiceArrivalPlaying,voicePreview;
         bool voicesInstalled;
         DateTime nextVoiceUpdate=DateTime.MinValue;
+        DateTime turnZoomUntil=DateTime.MinValue;
+        string surfaceClipsVoice;
         DateTime nextVoiceReroute=DateTime.MinValue,voiceStatusUntil=DateTime.MinValue;
         string voiceStatus="",playingAction;
         string cachedVoiceName,cachedVoiceDirectory;
@@ -39,8 +42,11 @@ namespace ScumMiniMap {
         void SpeakVoice(string[] clips) {
             string directory=SelectedVoiceDirectory(); if(directory==null) return;
             if(voicePlayer==null) voicePlayer=new VoicePlayer();
-            voicePlayer.Volume=voiceVolume; voicePlayer.Speak(directory,clips);
             playingAction=clips.Length>0?clips[clips.Length-1]:null;
+            // Packs without "您已偏航，请掉头" say "请掉头".
+            for(int i=0;i<clips.Length;i++)
+                if(clips[i]==VoicePacks.OffRouteClip && !File.Exists(Path.Combine(directory,clips[i]))) clips=clips.Select((clip,at)=>at==i?VoicePacks.Clips[9]:clip).ToArray();
+            voicePlayer.Volume=voiceVolume; voicePlayer.Speak(directory,clips);
         }
         void StopVoice() { if(voicePlayer!=null)voicePlayer.Stop(); voicePreview=false; voiceArrivalPlaying=false; playingAction=null; }
         static string RouteUnavailableText { get { return Localization.Get("VoiceUnavailable"); } }
@@ -56,6 +62,17 @@ namespace ScumMiniMap {
             if(!voiceEnabled || diagnosticMode || !Native.GameFocused() || chat.Paused) return;
             voiceTarget=null; voiceNavigator.Reset(); voiceArrivalPlaying=true;
             SpeakVoice(new[]{VoicePacks.Clips[11]});
+        }
+        // True while the next turn of the active route is close, and for two seconds after it,
+        // so the auto zoom shows the junction. The cue is refreshed by TickVoice even when muted.
+        bool TurnAhead(DateTime now) {
+            VoiceCue cue=voiceNavigator.CurrentTurn;
+            bool near=searchTarget!=null && activeRoute!=null && activeRoute.Success
+                && Object.ReferenceEquals(voiceTarget,searchTarget) && Object.ReferenceEquals(lastVoiceRoute,activeRoute)
+                && cue!=null
+                && cue.Distance<=Math.Min(250,Math.Max(90,filteredSpeed*8));
+            if(near) turnZoomUntil=now.AddSeconds(2);
+            return near || (searchTarget!=null && now<turnZoomUntil);
         }
         void TickVoice(DateTime now,bool gameFocused) {
             // The new interface shows Settings in its own window, so SettingsVisible (the legacy form)
@@ -73,15 +90,26 @@ namespace ScumMiniMap {
                 if(!voiceArrivalPlaying) StopVoice();
                 return;
             }
+            // Straight-line flight has no turns or roads to announce, and turning the
+            // aircraft must not trigger "wrong way". Guidance restarts after landing.
+            if(flight.Flying) {
+                if(!voiceArrivalPlaying) StopVoice();
+                voiceNavigator.Reset(); lastVoiceRoute=null; voiceStatusUntil=DateTime.MinValue;
+                return;
+            }
             if(now<nextVoiceUpdate) return;
             bool audioBusy=voicePlayer!=null && voicePlayer.Busy;
             if(Object.ReferenceEquals(lastVoicePosition,position) && Object.ReferenceEquals(lastVoiceRoute,activeRoute)
                 && lastVoiceBusy==audioBusy && !voiceNavigator.NeedsReroute) return;
             lastVoicePosition=position; lastVoiceRoute=activeRoute; lastVoiceBusy=audioBusy;
             nextVoiceUpdate=now.AddMilliseconds(100);
+            if(surfaceClipsVoice!=voiceName) {
+                surfaceClipsVoice=voiceName; voiceNavigator.SurfaceCues=VoicePacks.HasSurfaceClips(SelectedVoiceDirectory());
+                voiceNavigator.Sentences=VoicePacks.HasSentenceClips(SelectedVoiceDirectory());
+            }
             string[] clips=voiceNavigator.Update(activeRoute,ToMap(position),now,audioBusy);
             if(voiceNavigator.NeedsReroute) {
-                if(playingAction!=VoicePacks.Clips[9] && playingAction!=VoicePacks.RecalculatingClip) StopVoice();
+                if(playingAction!=VoicePacks.Clips[9] && playingAction!=VoicePacks.OffRouteClip && playingAction!=VoicePacks.RecalculatingClip) StopVoice();
                 if(now>=nextVoiceReroute && RequestRouteAsync(ToMap(position),searchTarget,true)) {
                     nextVoiceReroute=now.AddSeconds(3);
                     voiceStatus=RerouteText(voiceNavigator.WrongWay);
@@ -95,7 +123,7 @@ namespace ScumMiniMap {
             if(voiceEnabled && clips!=null) SpeakVoice(clips);
         }
         void BuildVoiceSettings(FlowLayoutPanel panel) {
-            cachedVoiceName=null;
+            cachedVoiceName=null; surfaceClipsVoice=null;
             EnsureVoices();
             OverlayTheme.Section(panel,Localization.Get("VoiceHeading"));
             AddCheck(panel,Localization.Get("VoiceEnable"),voiceEnabled,value=>{ voiceEnabled=value; StopVoice(); voiceNavigator.Reset(); });
@@ -110,7 +138,11 @@ namespace ScumMiniMap {
             row.Controls.Add(voices); panel.Controls.Add(row);
             AddNumber(panel,Localization.Get("VoiceVolume"),0,100,voiceVolume,value=>{ voiceVolume=value; StopVoice(); }).Increment=5;
             var preview=new Button { Text=Localization.Get("VoicePreview"),Width=280,Enabled=available.Length>0 };
-            preview.Click+=(s,e)=>{ voicePreview=true; SpeakVoice(new[]{VoicePacks.Clips[10],VoicePacks.Clips[2],VoicePacks.Clips[5]}); };
+            preview.Click+=(s,e)=>{
+                voicePreview=true;
+                string sentence=VoicePacks.Sentence(VoicePacks.SentenceDistance,false,JunctionAction.Left,1);
+                SpeakVoice(VoicePacks.HasSentenceClips(SelectedVoiceDirectory())?new[]{sentence}:new[]{VoicePacks.Clips[10],VoicePacks.Clips[2],VoicePacks.Clips[5]});
+            };
             panel.Controls.Add(preview);
             var help=new Label { Text=Localization.Get("VoiceHelp"),Width=365,Height=48 };
             panel.Controls.Add(help);

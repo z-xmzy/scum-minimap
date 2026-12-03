@@ -189,6 +189,7 @@ namespace ScumMiniMap {
             window.SourceInitialized+=(s,e)=> {
                 var handle=new WindowInteropHelper(window).Handle;
                 SetWindowLong(handle,GWL_EXSTYLE,GetWindowLong(handle,GWL_EXSTYLE)|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_NOACTIVATE);
+                OverlayRendering.Apply(window);
             };
             timer=new DispatcherTimer(DispatcherPriority.Normal,dispatcher) { Interval=TimeSpan.FromMilliseconds(50) };
             timer.Tick+=(s,e)=> { try { Sync(); }catch(Exception error) { timer.Stop();Program.LogException("CrosshairSync",error); } };

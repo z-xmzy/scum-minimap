@@ -19,6 +19,8 @@ namespace ScumMiniMap {
         internal int HudWidth,HudHeight,HudLeft,HudTop,PlayerColor,RouteColor,HistoryColor;
         internal bool StatusAbove;
         internal bool RotateMap;
+        // The local player is flying an aircraft: draw a plane, not the arrow.
+        internal bool Flying;
         internal bool PoiClustering=true;
         internal PrivatePositions.Peer[] Peers=new PrivatePositions.Peer[0];
         internal SharedMapMarker[] SharedMarkers=new SharedMapMarker[0];
@@ -169,7 +171,7 @@ namespace ScumMiniMap {
             WpfVerifyAccess();
             WpfRefreshZoneCache();
             if(tactical&&wpfFollowPlayer&&position!=null)fullMapPan=ToMap(position);
-            var state=new WpfMapState { Position=position,Updated=updated,Target=searchTarget,Route=activeRoute,Calculating=routeCalculating,
+            var state=new WpfMapState { Position=position,Updated=updated,Flying=flight.Flying,Target=searchTarget,Route=activeRoute,Calculating=routeCalculating,
                 RotateMap=wpfRotateMap,PoiClustering=wpfPoiClustering,ZoneRevision=wpfZoneRevision,CustomZonesExpanded=sidebarZonesExpanded,CustomZones=cachedZoneOptions,
                 Grid=gridBorders,GridLabels=gridLabels,GridOpacity=gridOpacity,LabelSize=labelSize,SmartLabels=smartLabelLod,Zones=showZones,Waypoints=showCustomWaypoints,History=locationHistory,Labels=showZoneLabels,Tracking=TrackingEnabled,
                 Heading=showHeading,Compass=showCompass,Status=showStatus,StatusAbove=statusPos=="Above",HudWidth=overlay.MinimapBounds.Width,HudHeight=overlay.MinimapBounds.Height,HudLeft=overlay.MinimapBounds.Left,HudTop=overlay.MinimapBounds.Top,PlayerColor=playerConeColor.ToArgb(),RouteColor=routeGuidanceColor.ToArgb(),Store=scumMap,Saved=cachedVisibleZones,
@@ -329,7 +331,7 @@ namespace ScumMiniMap {
         internal void WpfPrepareExit() {
             WpfVerifyAccess();if(closing)return;
             closing=true;wpfAdminControlsRequested=false;adminControlsCommandReturn=false;
-            Native.CancelActiveCopy();timer.Stop();SaveSettings();
+            Native.CancelActiveCopy();timer.Stop();SaveSettings();DisposeTerrainHeights();
             foreach(var tool in new System.Windows.Forms.Form[]{adminCommandsPanel,adminPlayersPanel,spawnCartDialog}.Concat(adminProfileWindows).ToArray())
                 if(tool!=null&&!tool.IsDisposed)tool.Close();
         }

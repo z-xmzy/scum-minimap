@@ -255,7 +255,8 @@ namespace ScumMiniMap {
 
 
 
-        bool fullMapActive;
+        // Read by the keyboard hook thread (map key while SCUM shows its cursor).
+        volatile bool fullMapActive;
 
 
 
@@ -1120,6 +1121,15 @@ namespace ScumMiniMap {
                 if(closing || IsDisposed || !IsHandleCreated || (shortcutCaptureOpen && !(WpfFieldConsoleRuntime.Active!=null&&WpfFieldConsoleRuntime.Active.IsSettingsToggleKey(key,scanCode)))) {
                     return;
                 }
+                // Sampled here, in the hook, before SCUM sees the key: the game's cursor is
+                // shown while a text box (naming a box or vehicle), the inventory or another
+                // menu owns input. M typed there must not open the map, or the coordinate copy
+                // would be typed into that box. The game map itself only opens from gameplay.
+                if(PhysicalKeyCapture.Matches(key,scanCode,scumMapKey,scumMapScanCode)
+                    && MapKeyOwnedByGameUi(fullMapActive,Native.IsCursorVisible,Native.GameFocused)) {
+                    if(Native.InputTraceActive) Native.TraceInput("shortcut map key ignored: game cursor visible vk="+key+" scan="+scanCode);
+                    return;
+                }
 
 
 
@@ -1733,7 +1743,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.7.2";
+        public const string VersionString = "2.8.0";
 
 
 
@@ -3973,7 +3983,7 @@ namespace ScumMiniMap {
             }
             Action action=null;
             if(mapKey) action=TriggerFullMap;
-            else if((key==0x09 || key==0x1B) && fullMapActive) action=()=> { if(WpfFieldConsoleRuntime.Active!=null)WpfFieldConsoleRuntime.Active.CloseTactical();else SetFullMap(false); };
+            else if(key==0x1B && fullMapActive) action=()=> { if(WpfFieldConsoleRuntime.Active!=null)WpfFieldConsoleRuntime.Active.CloseTactical();else SetFullMap(false); };
 
             if(action==null) return;
             if(Native.InputTraceActive) Native.TraceInput("shortcut game action vk="+key+" scan="+scanCode+" map="+mapKey);
@@ -4056,6 +4066,9 @@ namespace ScumMiniMap {
                 if(speed<0.1 && filteredSpeed<0.4) filteredSpeed=0;
                 ObserveTrackingCadence(distance>150?double.NaN:speed,
                     MapMotion.HeadingDelta(position.Yaw,p.Yaw),(now-updated).TotalSeconds,nowSec);
+                // Only a jump no aircraft can make counts as a teleport; a plane covers
+                // more than 150 m while location reads pause for a few seconds.
+                ObserveFlight(nowSec,p,distance>150&&distance/dt>150?double.NaN:filteredSpeed);
 
 
 
@@ -4072,6 +4085,8 @@ namespace ScumMiniMap {
 
 
                     float desired = vehicleSpeedKmH <= 18f ? high : high - (float)Math.Min(1.0, (vehicleSpeedKmH - 18f) / 80f) * (high - low);
+                    // Zoom in before a navigation turn so the junction stays readable at speed.
+                    if(TurnAhead(now)) desired=high;
 
 
 
@@ -4237,7 +4252,8 @@ namespace ScumMiniMap {
             // (data/nav-trails.bin). It applies its own >=3 m / >=1 s sampling,
             // teleport filter and bunker/custom-map skip; failures are silent so
             // map rendering is never affected.
-            try { NavTrails.Instance.RecordSample(point.X,point.Y,sample.MapId,InBunker,sampledAtUtc); } catch {}
+            // Flight paths are not trails on the ground.
+            if(!flight.Flying) try { NavTrails.Instance.RecordSample(point.X,point.Y,sample.MapId,InBunker,sampledAtUtc); } catch {}
             if(InBunker&&position!=null&&DateTime.UtcNow-updated<TimeSpan.FromSeconds(15)) {
                 var historyFloor=bunkerLoad.Result.ViewFor(bunkerTracker.Current,position.X,position.Y,position.Z);
                 sample.Context=sample.MapId+"/"+historyFloor.Id;
@@ -4285,6 +4301,9 @@ namespace ScumMiniMap {
 
 
 
+        // Closing the open map with M stays allowed; opening it from a game text box or menu does not.
+        // Cheapest test first: the focus check may need a process lookup.
+        internal static bool MapKeyOwnedByGameUi(bool mapOpen,Func<bool> cursorVisible,Func<bool> gameFocused) { return !mapOpen && cursorVisible() && gameFocused(); }
         void TriggerFullMap() {
             if((DateTime.UtcNow-lastMToggleTime).TotalMilliseconds<250) return;
             if(!fullMapActive && (chat.Paused || inventoryInputLocked)) return;
@@ -7704,13 +7723,44 @@ namespace ScumMiniMap {
 
         void UpdateRouteAsync(PointF playerPt, MapZone target) { if(!InBunker)RequestRouteAsync(playerPt,target,false); }
         int lastRouteSurfaceGroup;
+        // A full search is the expensive part of navigation. While the player follows the current
+        // route it is only trimmed to the player's position; a real search runs when the player
+        // leaves the route, changes surface, every 30 s, or on a forced reroute. A failed search is
+        // retried only after 150 m of movement or 15 s, because failures cost the most.
+        DateTime lastFullRouteUtc=DateTime.MinValue;
+        const double RouteFullRefreshSeconds=30,RouteFailureRetryMeters=150,RouteFailureRetrySeconds=15;
         bool RequestRouteAsync(PointF playerPt, MapZone target,bool force) {
             if(closing || IsDisposed) return false;
+            // RoadRouter is no longer loaded in production, so this is NavigationRouter.Ready there;
+            // test hosts that load only roads.bin keep exercising the request flow.
             if(target==null || !(RoadRouter.Instance.IsLoaded || NavigationRouter.Ready)) { activeRoute=null; routeGeneration++; lastRouteTarget=null; return false; }
             if(!Object.ReferenceEquals(lastRouteTarget,target)) activeRoute=null;
+            if(flight.Flying) {
+                // Aircraft fly straight to the destination: no road search. Bumping the
+                // generation discards a road search that is still running.
+                activeRoute=StraightRoute(playerPt,target,wpfRouteMode); if(routeCalculating) routeGeneration++;
+                lastRouteTarget=target; lastRoutePlayerPt=playerPt; lastFullRouteUtc=DateTime.UtcNow;
+                lastFrameKey=null;
+                if(SettingsVisible) canvas.Invalidate();
+                return true;
+            }
             double? gpsHeight=position==null?(double?)null:position.Z;
             int startGroup=NavigationRouter.SurfaceGroup(playerPt,gpsHeight);
-            if(!force && lastRouteSurfaceGroup==startGroup && lastRouteTarget==target && lastRoutePlayerPt!=PointF.Empty && RoadRouter.DistanceMeters(lastRoutePlayerPt,playerPt)<25 && activeRoute!=null) return false;
+            if(!force && lastRouteSurfaceGroup==startGroup && lastRouteTarget==target && lastRoutePlayerPt!=PointF.Empty && activeRoute!=null) {
+                double moved=RoadRouter.DistanceMeters(lastRoutePlayerPt,playerPt);
+                double age=(DateTime.UtcNow-lastFullRouteUtc).TotalSeconds;
+                if(!activeRoute.Success) {
+                    if(moved<RouteFailureRetryMeters && age<RouteFailureRetrySeconds) return false;
+                } else {
+                    if(moved<25) return false;
+                    RoadRoute trimmed=NavigationRouter.TrimToPlayer(activeRoute,playerPt,startGroup);
+                    if(trimmed!=null) {
+                        activeRoute=trimmed; lastRoutePlayerPt=playerPt; lastFrameKey=null;
+                        if(SettingsVisible) canvas.Invalidate();
+                        if(age<RouteFullRefreshSeconds) return false;
+                    }
+                }
+            }
             if(routeCalculating) return false;
             // Ensure a UI handle exists before queueing; async continuations in diagnostic
             // hosts do not necessarily have a WinForms synchronization context.
@@ -7721,8 +7771,11 @@ namespace ScumMiniMap {
             RoadRouteMode requestedMode=wpfRouteMode;
             ThreadPool.QueueUserWorkItem(state=> {
                 RoadRoute result=null; Exception failure=null;
-                try { result=NavigationRouter.FindAtHeight(playerPt,targetPoint,requestedMode,()=>!closing && Interlocked.Read(ref routeGeneration)==request,gpsHeight,target.RouteHeightCm); }
+                // Yield to the game when cores are busy; the squad planner does the same.
+                Thread worker=Thread.CurrentThread; ThreadPriority priority=worker.Priority;
+                try { worker.Priority=ThreadPriority.BelowNormal; result=NavigationRouter.FindAtHeight(playerPt,targetPoint,requestedMode,()=>!closing && Interlocked.Read(ref routeGeneration)==request,gpsHeight,target.RouteHeightCm); }
                 catch(Exception ex) { failure=ex; }
+                finally { try { worker.Priority=priority; } catch(ThreadStateException) { } }
                 try {
                     if(IsDisposed) return;
                     BeginInvoke((Action)(()=> {
@@ -7730,7 +7783,7 @@ namespace ScumMiniMap {
                         if(wpfQueuedTarget!=null && request!=routeGeneration) { var queued=wpfQueuedTarget;wpfQueuedTarget=null;if(Object.ReferenceEquals(searchTarget,queued)&&position!=null)UpdateRouteAsync(ToMap(position),queued); }
                         if(failure!=null) { Program.LogException("Route",failure); if(force) FinishVoiceReroute(false); return; }
                         if(closing || IsDisposed || request!=routeGeneration || !Object.ReferenceEquals(searchTarget,target) || target.Centroid!=targetPoint) return;
-                        activeRoute=result;lastRouteSurfaceGroup=startGroup; lastRouteTarget=target; lastRoutePlayerPt=playerPt;
+                        activeRoute=result;lastRouteSurfaceGroup=startGroup; lastRouteTarget=target; lastRoutePlayerPt=playerPt; lastFullRouteUtc=DateTime.UtcNow;
                         if(force) FinishVoiceReroute(result!=null && result.Success);
                         lastFrameKey=null;
                         if(SettingsVisible) canvas.Invalidate();

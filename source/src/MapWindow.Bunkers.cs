@@ -12,6 +12,10 @@ namespace ScumMiniMap {
         Task<BunkerAtlas> bunkerLoad;
         BunkerTracker bunkerTracker;
         string bunkerError;
+        // A floor image that failed to load. Unlike bunkerError (atlas missing), it
+        // clears once an image loads or the player leaves, and the floor is retried.
+        string bunkerImageError;
+        readonly Dictionary<string,DateTime> bunkerImageRetry=new Dictionary<string,DateTime>();
         BunkerFloor displayedBunker;
         string bunkerManualView;
         float bunkerMiniZoom=1,bunkerFullZoom=1;
@@ -44,7 +48,10 @@ namespace ScumMiniMap {
         }
         BitmapSource BunkerImage(BunkerFloor floor) {
             Task<BitmapSource> task;
-            if(!bunkerImages.TryGetValue(floor.Id,out task)) {
+            DateTime retry;
+            if(!bunkerImages.TryGetValue(floor.Id,out task)&&bunkerImageRetry.TryGetValue(floor.Id,out retry)&&DateTime.UtcNow<retry)return null;
+            if(task==null) {
+                bunkerImageRetry.Remove(floor.Id);
                 // Only four decoded floors are retained. Loading and hashing never run on the UI thread.
                 while(bunkerImageOrder.Count>=4)bunkerImages.Remove(bunkerImageOrder.Dequeue());
                 task=Task.Run<BitmapSource>(()=> {
@@ -60,14 +67,21 @@ namespace ScumMiniMap {
                 task.ContinueWith(t=> { var ignored=t.Exception; },TaskContinuationOptions.OnlyOnFaulted);
                 bunkerImages.Add(floor.Id,task);bunkerImageOrder.Enqueue(floor.Id);
             }
-            if(task.IsFaulted) { var observed=task.Exception;bunkerError=Localization.Get("BunkerUnavailable");return null; }
-            return task.Status==TaskStatus.RanToCompletion?task.Result:null;
+            if(task.IsFaulted) {
+                // Drop the failed load so this floor is read again after a pause (a file
+                // briefly locked by antivirus or an update otherwise stayed broken until restart).
+                var observed=task.Exception;bunkerImageError=Localization.Get("BunkerUnavailable");
+                bunkerImages.Remove(floor.Id);var kept=bunkerImageOrder.Where(id=>id!=floor.Id).ToArray();bunkerImageOrder.Clear();foreach(var id in kept)bunkerImageOrder.Enqueue(id);
+                bunkerImageRetry[floor.Id]=DateTime.UtcNow.AddSeconds(10);return null;
+            }
+            if(task.Status!=TaskStatus.RanToCompletion)return null;
+            bunkerImageError=null;return task.Result;
         }
         void ApplyBunker(WpfMapState state,bool tactical) {
             ObserveBunker();
             state.Bunker=null;state.BunkerImage=null;state.BunkerScale=1;state.BunkerCaption=null;
             BunkerFloor floor=InBunker&&DateTime.UtcNow-updated<TimeSpan.FromSeconds(15)?bunkerTracker.Current:null;
-            if(floor==null) { displayedBunker=null;bunkerManualView=null;if(bunkerError!=null)state.TrackingStatus+=" — "+bunkerError;return; }
+            if(floor==null) { displayedBunker=null;bunkerManualView=null;bunkerImageError=null;if(bunkerError!=null)state.TrackingStatus+=" — "+bunkerError;return; }
             if(displayedBunker==null||displayedBunker.BunkerId!=floor.BunkerId) { bunkerMiniZoom=bunkerFullZoom=1;bunkerFollow=true;bunkerManualView=null; }
             floor=bunkerLoad.Result.ViewFor(floor,position.X,position.Y,position.Z);
             state.BunkerCurrentView=floor.Id;
@@ -75,7 +89,7 @@ namespace ScumMiniMap {
             displayedBunker=floor;
             var image=BunkerImage(floor);
             // Keep the world map until a complete, validated floor image is available.
-            if(image==null) { state.TrackingStatus+=" — "+(bunkerError??Localization.Get("BunkerLoading"));return; }
+            if(image==null) { state.TrackingStatus+=" — "+(bunkerImageError??bunkerError??Localization.Get("BunkerLoading"));return; }
             state.Bunker=floor;state.BunkerImage=image;
             state.BunkerScale=tactical?1:1521618.0/3000.0;
             state.Zoom=tactical?bunkerFullZoom:bunkerMiniZoom;state.Opacity=100;
