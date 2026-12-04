@@ -74,15 +74,15 @@ using System.Drawing.Drawing2D;
 
 
 
-[assembly: AssemblyVersion("2.6.1.0")]
+[assembly: AssemblyVersion("2.8.1.0")]
 
 
 
-[assembly: AssemblyFileVersion("2.6.1.0")]
+[assembly: AssemblyFileVersion("2.8.1.0")]
 
 
 
-[assembly: AssemblyInformationalVersion("2.6.1-local-map")]
+[assembly: AssemblyInformationalVersion("2.8.1-local-map")]
 
 
 
@@ -255,7 +255,8 @@ namespace ScumMiniMap {
 
 
 
-        bool fullMapActive;
+        // Read by the keyboard hook thread (map key while SCUM shows its cursor).
+        volatile bool fullMapActive;
 
 
 
@@ -921,7 +922,7 @@ namespace ScumMiniMap {
                 else tileResource.Dispose();
             } else map=SafeMapImage.Load(mapFile,()=>System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("map.png"),out mapWarning);
             if(tileResource==null && File.Exists(mapFile) && mapWarning==null) customMapLoaded=true;
-            if(mapWarning!=null && !diagnosticMode) Shown+=(sender,e)=>RunUiModal(() => MessageBox.Show(mapWarning,Localization.Get("ZoneEditorTitle"),MessageBoxButtons.OK,MessageBoxIcon.Warning));
+            if(mapWarning!=null && !diagnosticMode) Shown+=(sender,e)=>RunUiModal(() => ThemedMessage.Show(mapWarning,Localization.Get("ZoneEditorTitle"),MessageBoxButtons.OK,MessageBoxIcon.Warning));
 
             mapSidecarPaths=MapSidecarPaths.ForMap(dataFolder,customMapLoaded?mapFile:null);
             mapSidecarPaths.EnsureImage(map);
@@ -1120,6 +1121,15 @@ namespace ScumMiniMap {
                 if(closing || IsDisposed || !IsHandleCreated || (shortcutCaptureOpen && !(WpfFieldConsoleRuntime.Active!=null&&WpfFieldConsoleRuntime.Active.IsSettingsToggleKey(key,scanCode)))) {
                     return;
                 }
+                // Sampled here, in the hook, before SCUM sees the key: the game's cursor is
+                // shown while a text box (naming a box or vehicle), the inventory or another
+                // menu owns input. M typed there must not open the map, or the coordinate copy
+                // would be typed into that box. The game map itself only opens from gameplay.
+                if(PhysicalKeyCapture.Matches(key,scanCode,scumMapKey,scumMapScanCode)
+                    && MapKeyOwnedByGameUi(fullMapActive,Native.IsCursorVisible,Native.GameFocused)) {
+                    if(Native.InputTraceActive) Native.TraceInput("shortcut map key ignored: game cursor visible vk="+key+" scan="+scanCode);
+                    return;
+                }
 
 
 
@@ -1203,7 +1213,7 @@ namespace ScumMiniMap {
                     if(!Directory.Exists(dataFolder)) Directory.CreateDirectory(dataFolder);
                     Process.Start(new ProcessStartInfo { FileName="explorer.exe",Arguments="\""+dataFolder+"\"",UseShellExecute=true });
                 } catch(Exception ex) {
-                    RunUiModal(() => MessageBox.Show(UiDialogOwner,Localization.T("DataFolderOpenError",ex.Message)));
+                    RunUiModal(() => ThemedMessage.Show(UiDialogOwner,Localization.T("DataFolderOpenError",ex.Message)));
                 }
             };
 
@@ -1361,7 +1371,7 @@ namespace ScumMiniMap {
                 }
 
                 if(updateResetPending && !isFirstLaunch && !diagnosticMode && !Program.IsShortcutDiagnosticSession) {
-                    DialogResult reset = RunUiModal(() => MessageBox.Show(
+                    DialogResult reset = RunUiModal(() => ThemedMessage.Show(
                         Localization.Get("UpdateResetBody"),
                         Localization.Get("UpdateResetTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question));
                     if(reset==DialogResult.Yes) {
@@ -1431,15 +1441,31 @@ namespace ScumMiniMap {
                 itm.Dispose();
             }
 
-            trayMenu.Items.Add(Localization.Get("Settings"),null,(s,e)=>ShowSettings());
-            trayMenu.Items.Add("Admin commands",null,(s,e)=>ShowAdminCommands());
-            trayMenu.Items.Add(Localization.Get("FullMap"),null,(s,e)=>TriggerFullMap());
-            trayMenu.Items.Add(Localization.Get("SearchPlaceOrGrid"),null,(s,e)=>ShowZoneSearch());
-            trayMenu.Items.Add(Localization.Get("TrayCheckUpdates"),null,(s,e)=>CheckForUpdates(true)).Enabled=!Program.IsTestBuild;
-            trayMenu.Items.Add(Localization.Get("TrayShowHide"),null,(s,e)=>ToggleOverlay());
-            trayMenu.Items.Add(Localization.Get("TrayExit"),null,(s,e)=>ExitApp());
+            // Grouped by what people reach for: the map first, then tools, then the app itself.
+            // Rows show the bound key, and show/hide carries a live on/off switch.
+            Func<string,string,EventHandler,TrayItem> add=(text,icon,click)=> { var row=new TrayItem(text,icon,click);trayMenu.Items.Add(row);return row; };
+            Func<AppControlAction,string> key=action=> { int code=appControls.Key(action);return code==0?null:PhysicalKeyCapture.KeyName(code); };
+            trayMenu.Items.Add(new TrayHeader("SCUM MiniMap","v"+VersionString,Program.IsTestBuild?"TEST":null));
+            add(Localization.Get("FullMap"),"map",(s,e)=>TriggerFullMap());
+            add(Localization.Get("SearchPlaceOrGrid"),"search",(s,e)=>ShowZoneSearch()).Hint=key(AppControlAction.Search);
+            var visibility=add(Localization.Get("TrayShowHide"),"eye",(s,e)=>ToggleOverlay());
+            visibility.Toggle=TrayOverlayShown;visibility.Refresh();
+            trayMenu.Items.Add(new ToolStripSeparator());
+            add(Localization.Get("Settings"),"settings",(s,e)=>ShowSettings()).Hint=key(AppControlAction.Settings);
+            add(Localization.Get("TrayAdminCommands"),"shield",(s,e)=>ShowAdminCommands()).Hint=key(AppControlAction.AdminCommands);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            var update=add(Localization.Get("TrayCheckUpdates"),"refresh-cw",(s,e)=>CheckForUpdates(true));
+            update.Enabled=!Program.IsTestBuild;
+            if(Program.IsTestBuild) { update.Hint=Localization.Get("TrayUpdatesOffInTest");update.HintIsKey=false; }
+            add(Localization.Get("TrayExit"),"power",(s,e)=>ExitApp()).Danger=true;
 
-            OverlayTheme.Menu(trayMenu);
+            OverlayTheme.TrayMenu(trayMenu);
+        }
+
+        bool TrayOverlayShown() {
+            var runtime=WpfFieldConsoleRuntime.Active;
+            if(runtime!=null)return runtime.HudEnabled;
+            return overlay!=null&&overlay.Visible;
         }
 
         static void DisposeChildControls(Control parent) {
@@ -1619,19 +1645,19 @@ namespace ScumMiniMap {
             zoneButton.Click += (s, e) => OpenZoneImport(null);
             bar.Controls.Add(zoneButton);
             var zoneFilesButton=new Button { Text=Localization.Get("EnableZoneTsv"),Width=280 };
-            zoneFilesButton.Click+=(s,e)=> { if(WpfFieldConsoleRuntime.Active!=null)WpfFieldConsoleRuntime.Active.ShowZoneAssociation();else try { ZoneFileOpen.Register(Application.ExecutablePath);RunUiModal(()=>MessageBox.Show(UiDialogOwner,Localization.Get("ZoneAssociationInfo"),Localization.Get("ZoneEditorTitle"))); }catch(Exception error) { Program.LogException("ZoneFileAssociation",error); } };bar.Controls.Add(zoneFilesButton);
+            zoneFilesButton.Click+=(s,e)=> { if(WpfFieldConsoleRuntime.Active!=null)WpfFieldConsoleRuntime.Active.ShowZoneAssociation();else try { ZoneFileOpen.Register(Application.ExecutablePath);RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,Localization.Get("ZoneAssociationInfo"),Localization.Get("ZoneEditorTitle"))); }catch(Exception error) { Program.LogException("ZoneFileAssociation",error); } };bar.Controls.Add(zoneFilesButton);
             Button clearZonesBtn = new Button { Text = Localization.Get("ClearAllCustomZones"), Width = 280 };
             clearZonesBtn.Click += (s, e) => {
                 if (zones == null || zones.Count == 0) {
-                    RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.Get("NoCustomZonesToDelete"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
+                    RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.Get("NoCustomZonesToDelete"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
                     return;
                 }
-                if (RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.T("ClearAllZonesConfirm", zones.Count), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning)) == DialogResult.Yes) {
+                if (RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("ClearAllZonesConfirm", zones.Count), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning)) == DialogResult.Yes) {
                     if(!TryCommitZones(new List<MapZone>(),this)) return;
                     searchTarget=null; activeRoute=null; routeGeneration++; lastRouteTarget=null;
                     SettingsChanged();
                     RenderOverlay();
-                    RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.Get("AllZonesDeletedDone"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
+                    RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.Get("AllZonesDeletedDone"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
                 }
             };
             bar.Controls.Add(clearZonesBtn);
@@ -1687,13 +1713,13 @@ namespace ScumMiniMap {
             OverlayTheme.Section(bar, Localization.Get("SecToolsShortcuts"));
             Button resetMapBtn = new Button { Text = Localization.Get("ResetDefaultMap"), Width = 280 };
             resetMapBtn.Click += (s, e) => {
-                if (RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.Get("ResetDefaultMapConfirm"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question)) == DialogResult.Yes) {
+                if (RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.Get("ResetDefaultMapConfirm"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question)) == DialogResult.Yes) {
                     try {
                         string customMap = Path.Combine(dataFolder, "map.png");
                         if (File.Exists(customMap)) File.Delete(customMap);
-                        RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.Get("ResetDefaultMapDone"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
+                        RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.Get("ResetDefaultMapDone"), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
                     } catch (Exception ex) {
-                        RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.T("MapResetFailed", ex.Message), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error));
+                        RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("MapResetFailed", ex.Message), Localization.Get("ZoneEditorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error));
                     }
                 }
             };
@@ -1717,7 +1743,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.6.1";
+        public const string VersionString = "2.8.1";
 
 
 
@@ -1933,7 +1959,7 @@ namespace ScumMiniMap {
 
 
 
-                if(RunUiModal(() => MessageBox.Show(UiDialogOwner,Localization.T("UpdateAvailableDialogMsg",VersionString,release.VersionText,release.Filename),
+                if(RunUiModal(() => ThemedMessage.Show(UiDialogOwner,Localization.T("UpdateAvailableDialogMsg",VersionString,release.VersionText,release.Filename),
 
 
 
@@ -1965,7 +1991,7 @@ namespace ScumMiniMap {
 
 
 
-                if(!closing && !IsDisposed) RunUiModal(() => MessageBox.Show(UiDialogOwner,"Local update test failed: "+ex.Message,"Local Update Test",MessageBoxButtons.OK,MessageBoxIcon.Warning));
+                if(!closing && !IsDisposed) RunUiModal(() => ThemedMessage.Show(UiDialogOwner,"Local update test failed: "+ex.Message,"Local Update Test",MessageBoxButtons.OK,MessageBoxIcon.Warning));
 
 
 
@@ -1999,6 +2025,7 @@ namespace ScumMiniMap {
 
 
                     Path.Combine(Program.UserDataDirectory,"updates"), null);
+                UpdateService.SourceFailureLog=Program.LogException;
 
 
 
@@ -2038,7 +2065,7 @@ namespace ScumMiniMap {
                         if(closing || IsDisposed) return;
                     }
                     string downloadSummary=filePlan!=null?"v"+release.VersionText+" ("+filePlan.Summary+")":release.Filename;
-                    if(RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.T("UpdateAvailableDialogMsg", VersionString, release.VersionText, downloadSummary),
+                    if(RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("UpdateAvailableDialogMsg", VersionString, release.VersionText, downloadSummary),
 
 
 
@@ -2089,7 +2116,7 @@ namespace ScumMiniMap {
 
 
 
-                    RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.T("UpdateUpToDateMsg", VersionString, release.VersionText), Localization.Get("UpdateUpToDateTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
+                    RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("UpdateUpToDateMsg", VersionString, release.VersionText), Localization.Get("UpdateUpToDateTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information));
 
 
 
@@ -2101,7 +2128,7 @@ namespace ScumMiniMap {
 
 
 
-                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.T("UpdateRateLimited",ex.RetryAt.ToLocalTime().ToString("g")), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("UpdateRateLimited",ex.RetryAt.ToLocalTime().ToString("g")), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
 
 
 
@@ -2109,7 +2136,7 @@ namespace ScumMiniMap {
 
 
 
-                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.Get("UpdateConnectError"), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.Get("UpdateConnectError"), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
 
 
 
@@ -2117,7 +2144,7 @@ namespace ScumMiniMap {
 
 
 
-                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.Get("UpdateVersionUnknown"), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.Get("UpdateVersionUnknown"), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
 
 
 
@@ -2125,7 +2152,7 @@ namespace ScumMiniMap {
 
 
 
-                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => MessageBox.Show(UiDialogOwner, Localization.T("UpdateFailedMsg", ex.Message), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                if(userInitiated && !closing && !IsDisposed) RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("UpdateFailedMsg", ex.Message), Localization.Get("UpdateCheckTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning));
 
 
 
@@ -2344,7 +2371,7 @@ namespace ScumMiniMap {
 
         public void OpenZoneImport(string file) {
             if(WpfFieldConsoleRuntime.Active!=null) { WpfFieldConsoleRuntime.Active.ShowZoneWizard(file);return; }
-            if(zonesLoadFailed) { if(!diagnosticMode) RunUiModal(() => MessageBox.Show(Localization.Get("NoteZonesLoadFail"))); return; }
+            if(zonesLoadFailed) { if(!diagnosticMode) RunUiModal(() => ThemedMessage.Show(Localization.Get("NoteZonesLoadFail"))); return; }
             if(IsHandleCreated && InvokeRequired) {
                 BeginInvoke(new Action(() => OpenZoneImport(file)));
                 return;
@@ -2372,7 +2399,7 @@ namespace ScumMiniMap {
                 }
             } catch(Exception ex) {
                 Program.LogException("ZoneEditor", ex);
-                RunUiModal(() => MessageBox.Show(owner,Localization.T("ZoneEditorOpenError",ex.Message),Localization.Get("ZoneEditorTitle"),MessageBoxButtons.OK,MessageBoxIcon.Error));
+                RunUiModal(() => ThemedMessage.Show(owner,Localization.T("ZoneEditorOpenError",ex.Message),Localization.Get("ZoneEditorTitle"),MessageBoxButtons.OK,MessageBoxIcon.Error));
             } finally {
                 if(visible && overlay != null && !overlay.IsDisposed) {
                     overlay.Show();
@@ -3534,7 +3561,7 @@ namespace ScumMiniMap {
                 if(!(ex is IOException) && !(ex is InvalidDataException) && !(ex is UnauthorizedAccessException) && !(ex is ArgumentException)) throw;
                 note=Localization.T("ZeSaveZonesError",ex.Message);
                 Program.LogException("SaveWaypoints",ex);
-                if(!diagnosticMode && !silent) RunUiModal(() => MessageBox.Show(owner,note,Localization.Get("ZoneEditorTitle"),MessageBoxButtons.OK,MessageBoxIcon.Error));
+                if(!diagnosticMode && !silent) RunUiModal(() => ThemedMessage.Show(owner,note,Localization.Get("ZoneEditorTitle"),MessageBoxButtons.OK,MessageBoxIcon.Error));
                 return false;
             }
         }
@@ -3957,7 +3984,7 @@ namespace ScumMiniMap {
             }
             Action action=null;
             if(mapKey) action=TriggerFullMap;
-            else if((key==0x09 || key==0x1B) && fullMapActive) action=()=> { if(WpfFieldConsoleRuntime.Active!=null)WpfFieldConsoleRuntime.Active.CloseTactical();else SetFullMap(false); };
+            else if(key==0x1B && fullMapActive) action=()=> { if(WpfFieldConsoleRuntime.Active!=null)WpfFieldConsoleRuntime.Active.CloseTactical();else SetFullMap(false); };
 
             if(action==null) return;
             if(Native.InputTraceActive) Native.TraceInput("shortcut game action vk="+key+" scan="+scanCode+" map="+mapKey);
@@ -4040,6 +4067,9 @@ namespace ScumMiniMap {
                 if(speed<0.1 && filteredSpeed<0.4) filteredSpeed=0;
                 ObserveTrackingCadence(distance>150?double.NaN:speed,
                     MapMotion.HeadingDelta(position.Yaw,p.Yaw),(now-updated).TotalSeconds,nowSec);
+                // Only a jump no aircraft can make counts as a teleport; a plane covers
+                // more than 150 m while location reads pause for a few seconds.
+                ObserveFlight(nowSec,p,distance>150&&distance/dt>150?double.NaN:filteredSpeed);
 
 
 
@@ -4056,6 +4086,8 @@ namespace ScumMiniMap {
 
 
                     float desired = vehicleSpeedKmH <= 18f ? high : high - (float)Math.Min(1.0, (vehicleSpeedKmH - 18f) / 80f) * (high - low);
+                    // Zoom in before a navigation turn so the junction stays readable at speed.
+                    if(TurnAhead(now)) desired=high;
 
 
 
@@ -4221,7 +4253,8 @@ namespace ScumMiniMap {
             // (data/nav-trails.bin). It applies its own >=3 m / >=1 s sampling,
             // teleport filter and bunker/custom-map skip; failures are silent so
             // map rendering is never affected.
-            try { NavTrails.Instance.RecordSample(point.X,point.Y,sample.MapId,InBunker,sampledAtUtc); } catch {}
+            // Flight paths are not trails on the ground.
+            if(!flight.Flying) try { NavTrails.Instance.RecordSample(point.X,point.Y,sample.MapId,InBunker,sampledAtUtc); } catch {}
             if(InBunker&&position!=null&&DateTime.UtcNow-updated<TimeSpan.FromSeconds(15)) {
                 var historyFloor=bunkerLoad.Result.ViewFor(bunkerTracker.Current,position.X,position.Y,position.Z);
                 sample.Context=sample.MapId+"/"+historyFloor.Id;
@@ -4269,6 +4302,9 @@ namespace ScumMiniMap {
 
 
 
+        // Closing the open map with M stays allowed; opening it from a game text box or menu does not.
+        // Cheapest test first: the focus check may need a process lookup.
+        internal static bool MapKeyOwnedByGameUi(bool mapOpen,Func<bool> cursorVisible,Func<bool> gameFocused) { return !mapOpen && cursorVisible() && gameFocused(); }
         void TriggerFullMap() {
             if((DateTime.UtcNow-lastMToggleTime).TotalMilliseconds<250) return;
             if(!fullMapActive && (chat.Paused || inventoryInputLocked)) return;
@@ -7688,13 +7724,44 @@ namespace ScumMiniMap {
 
         void UpdateRouteAsync(PointF playerPt, MapZone target) { if(!InBunker)RequestRouteAsync(playerPt,target,false); }
         int lastRouteSurfaceGroup;
+        // A full search is the expensive part of navigation. While the player follows the current
+        // route it is only trimmed to the player's position; a real search runs when the player
+        // leaves the route, changes surface, every 30 s, or on a forced reroute. A failed search is
+        // retried only after 150 m of movement or 15 s, because failures cost the most.
+        DateTime lastFullRouteUtc=DateTime.MinValue;
+        const double RouteFullRefreshSeconds=30,RouteFailureRetryMeters=150,RouteFailureRetrySeconds=15;
         bool RequestRouteAsync(PointF playerPt, MapZone target,bool force) {
             if(closing || IsDisposed) return false;
+            // RoadRouter is no longer loaded in production, so this is NavigationRouter.Ready there;
+            // test hosts that load only roads.bin keep exercising the request flow.
             if(target==null || !(RoadRouter.Instance.IsLoaded || NavigationRouter.Ready)) { activeRoute=null; routeGeneration++; lastRouteTarget=null; return false; }
             if(!Object.ReferenceEquals(lastRouteTarget,target)) activeRoute=null;
+            if(flight.Flying) {
+                // Aircraft fly straight to the destination: no road search. Bumping the
+                // generation discards a road search that is still running.
+                activeRoute=StraightRoute(playerPt,target,wpfRouteMode); if(routeCalculating) routeGeneration++;
+                lastRouteTarget=target; lastRoutePlayerPt=playerPt; lastFullRouteUtc=DateTime.UtcNow;
+                lastFrameKey=null;
+                if(SettingsVisible) canvas.Invalidate();
+                return true;
+            }
             double? gpsHeight=position==null?(double?)null:position.Z;
             int startGroup=NavigationRouter.SurfaceGroup(playerPt,gpsHeight);
-            if(!force && lastRouteSurfaceGroup==startGroup && lastRouteTarget==target && lastRoutePlayerPt!=PointF.Empty && RoadRouter.DistanceMeters(lastRoutePlayerPt,playerPt)<25 && activeRoute!=null) return false;
+            if(!force && lastRouteSurfaceGroup==startGroup && lastRouteTarget==target && lastRoutePlayerPt!=PointF.Empty && activeRoute!=null) {
+                double moved=RoadRouter.DistanceMeters(lastRoutePlayerPt,playerPt);
+                double age=(DateTime.UtcNow-lastFullRouteUtc).TotalSeconds;
+                if(!activeRoute.Success) {
+                    if(moved<RouteFailureRetryMeters && age<RouteFailureRetrySeconds) return false;
+                } else {
+                    if(moved<25) return false;
+                    RoadRoute trimmed=NavigationRouter.TrimToPlayer(activeRoute,playerPt,startGroup);
+                    if(trimmed!=null) {
+                        activeRoute=trimmed; lastRoutePlayerPt=playerPt; lastFrameKey=null;
+                        if(SettingsVisible) canvas.Invalidate();
+                        if(age<RouteFullRefreshSeconds) return false;
+                    }
+                }
+            }
             if(routeCalculating) return false;
             // Ensure a UI handle exists before queueing; async continuations in diagnostic
             // hosts do not necessarily have a WinForms synchronization context.
@@ -7705,8 +7772,11 @@ namespace ScumMiniMap {
             RoadRouteMode requestedMode=wpfRouteMode;
             ThreadPool.QueueUserWorkItem(state=> {
                 RoadRoute result=null; Exception failure=null;
-                try { result=NavigationRouter.FindAtHeight(playerPt,targetPoint,requestedMode,()=>!closing && Interlocked.Read(ref routeGeneration)==request,gpsHeight,target.RouteHeightCm); }
+                // Yield to the game when cores are busy; the squad planner does the same.
+                Thread worker=Thread.CurrentThread; ThreadPriority priority=worker.Priority;
+                try { worker.Priority=ThreadPriority.BelowNormal; result=NavigationRouter.FindAtHeight(playerPt,targetPoint,requestedMode,()=>!closing && Interlocked.Read(ref routeGeneration)==request,gpsHeight,target.RouteHeightCm); }
                 catch(Exception ex) { failure=ex; }
+                finally { try { worker.Priority=priority; } catch(ThreadStateException) { } }
                 try {
                     if(IsDisposed) return;
                     BeginInvoke((Action)(()=> {
@@ -7714,7 +7784,7 @@ namespace ScumMiniMap {
                         if(wpfQueuedTarget!=null && request!=routeGeneration) { var queued=wpfQueuedTarget;wpfQueuedTarget=null;if(Object.ReferenceEquals(searchTarget,queued)&&position!=null)UpdateRouteAsync(ToMap(position),queued); }
                         if(failure!=null) { Program.LogException("Route",failure); if(force) FinishVoiceReroute(false); return; }
                         if(closing || IsDisposed || request!=routeGeneration || !Object.ReferenceEquals(searchTarget,target) || target.Centroid!=targetPoint) return;
-                        activeRoute=result;lastRouteSurfaceGroup=startGroup; lastRouteTarget=target; lastRoutePlayerPt=playerPt;
+                        activeRoute=result;lastRouteSurfaceGroup=startGroup; lastRouteTarget=target; lastRoutePlayerPt=playerPt; lastFullRouteUtc=DateTime.UtcNow;
                         if(force) FinishVoiceReroute(result!=null && result.Success);
                         lastFrameKey=null;
                         if(SettingsVisible) canvas.Invalidate();

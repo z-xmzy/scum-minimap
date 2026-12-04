@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using ScumMiniMap;
 namespace ScumMiniMap { public static class MapWindow { public const string VersionString="1.2.4"; } }
 static class UpdateTests {
@@ -47,7 +48,7 @@ static class UpdateTests {
         string packageHash;using(var stream=new MemoryStream(package))packageHash=InstallationAssets.Digest(stream);
         var release=UpdateRelease.Parse("schema=2\nversion=1.2.10\nsha256="+exeHash+"\npackage-sha256="+packageHash+"\n");
         string releaseManifest="schema=2\nversion=1.2.10\nsha256="+exeHash+"\npackage-sha256="+packageHash+"\n";
-        var service=new UpdateService("owner/releases",root,(uri,limit)=>uri.AbsolutePath.EndsWith("update.txt")?Encoding.UTF8.GetBytes(releaseManifest):package);
+        var service=new UpdateService("owner/releases",root,(uri,limit)=>uri.AbsolutePath.EndsWith("update.txt")?Encoding.UTF8.GetBytes(releaseManifest):package,null);
         Check(release.IsPackage && service.DownloadUri(release).AbsolutePath.EndsWith("/SkynettMiniMap.zip"),"Package updates use ZIP endpoint");
         string staged=Path.Combine(root,"package.update.exe");service.Download(release,staged);
         CheckBytes(staged,exe,"Package executable verified");
@@ -82,7 +83,7 @@ static class UpdateTests {
         Check(!File.Exists(corrupt) && !Directory.Exists(UpdatePackage.AssetDirectory(corrupt)),"Oversized manifest leaves no staged files");
         Reject(()=>UpdatePackage.Extract(PackageBytes(exe,tiles,roads,null,true),corrupt,release),"Asset checksum mismatch rejects package");
         Check(!File.Exists(corrupt) && !Directory.Exists(UpdatePackage.AssetDirectory(corrupt)),"Corrupt package is cleaned");
-        var wrongTransport=new UpdateService("owner/releases",root,(uri,limit)=>uri.AbsolutePath.EndsWith("update.txt")?Encoding.UTF8.GetBytes(releaseManifest):new byte[]{1,2,3});
+        var wrongTransport=new UpdateService("owner/releases",root,(uri,limit)=>uri.AbsolutePath.EndsWith("update.txt")?Encoding.UTF8.GetBytes(releaseManifest):new byte[]{1,2,3},null);
         Reject(()=>wrongTransport.Download(release,corrupt),"ZIP digest must match before extraction");
         using(var verified=InstallationAssets.OpenVerified(Path.Combine(UpdatePackage.AssetDirectory(staged),"roads.bin"),InstallationAssets.Digest(Path.Combine(UpdatePackage.AssetDirectory(staged),"roads.bin"))))Check(verified.Position==0,"Verified asset stream rewound");
         Reject(()=>InstallationAssets.OpenVerified(staged,new string('0',64)),"Modified installation asset rejected");
@@ -294,16 +295,16 @@ static class UpdateTests {
             Check(uri.AbsoluteUri=="https://github.com/owner/releases/releases/download/v1.2.10/update.txt" && limit==4096,
                 "Standalone EXE checks its exact official release manifest with a bounded response");
             return Encoding.UTF8.GetBytes(manifest);
-        });
+        },null);
         UpdateRelease official=pinned.CheckVersion("1.2.10");
         Check(UpdateBootstrap.VerifyBundle(source,Manifest(official.VersionText,official.Sha256),path=>candidateVersion).Version==candidateVersion
             && pinnedRequests==1,"Standalone EXE uses the same verified-byte and version contract as the ZIP bootstrap");
         foreach(string invalid in new[]{"1.2.10-beta","1.2","../latest","1.2.10/../../evil","01.2.10"})
             Reject(()=>pinned.CheckVersion(invalid),"Invalid pinned release identifiers cannot initiate manifest requests");
         Check(pinnedRequests==1,"Rejected pinned release versions never invoke transport");
-        var wrongManifest=new UpdateService("owner/releases",root,(uri,limit)=>Encoding.UTF8.GetBytes(Manifest("1.2.11",hex)));
+        var wrongManifest=new UpdateService("owner/releases",root,(uri,limit)=>Encoding.UTF8.GetBytes(Manifest("1.2.11",hex)),null);
         Reject(()=>wrongManifest.CheckVersion("1.2.10"),"Pinned manifest describing another release must fail closed");
-        var offline=new UpdateService("owner/releases",root,(uri,limit)=> { throw new WebException("Owned fixture offline."); });
+        var offline=new UpdateService("owner/releases",root,(uri,limit)=> { throw new WebException("Owned fixture offline."); },null);
         Reject(()=>offline.CheckVersion("1.2.10"),"Unavailable official standalone manifest cannot approve an update");
         CheckBytes(oldPath,oldBytes,"Official verification failures preserve the old installation");
         var process=new UpdateProcessIdentity(17,1234567,oldPath);
@@ -382,7 +383,7 @@ static class UpdateTests {
             InstallerManifest("2.5.0",hash,UpdateRelease.MaxInstallerSize+1), InstallerManifest("2.5",hash,setup.Length), manifest.Replace("installer-size","size") })
             Reject(()=>UpdateRelease.Parse(bad),"Invalid installer manifest accepted");
         Func<Uri,int,byte[]> fetch=(url,limit)=>Encoding.UTF8.GetBytes(manifest);
-        var service=new UpdateService("owner/releases",root,fetch);
+        var service=new UpdateService("owner/releases",root,fetch,null);
         Check(service.DownloadUri(release).AbsoluteUri=="https://github.com/owner/releases/releases/download/v2.5.0/SCUM-MiniMap-Setup-2.5.0.exe","Installer download endpoint");
         long lastProgress=0;Uri requested=null;
         service.StreamTransport=(uri,expected,output,progress,cancel)=> {
@@ -471,10 +472,149 @@ static class UpdateTests {
         var decoded=FileUpdate.Request.Decode(request.Encode());
         Check(decoded.ProcessId==42 && decoded.Root==install && decoded.Files.Count==2 && decoded.Files[1]=="使用说明.md","Updater request round trip");
         Reject(()=>FileUpdate.Request.Decode(request.Encode()+"../../evil.exe\n"),"Updater request path escape accepted");
-        var service=new UpdateService("owner/releases",root,(url,limit)=>Encoding.UTF8.GetBytes(url.AbsolutePath.EndsWith("files.txt")?text.ToString():""));
+        var service=new UpdateService("owner/releases",root,(url,limit)=>Encoding.UTF8.GetBytes(url.AbsolutePath.EndsWith("files.txt")?text.ToString():""),null);
         Check(service.CheckFiles("2.6.0").Files.Count==5,"File manifest fetched from pinned tag");
         Reject(()=>service.CheckFiles("2.6.1"),"File manifest for another version accepted");
         Check(service.PackUri("2.6.0").AbsoluteUri=="https://github.com/owner/releases/releases/download/v2.6.0/files.pack","Pack endpoint pinned to tag");
+    }
+    const string CosHost="scum-minimap-1325504133.cos.ap-beijing.myqcloud.com";
+    const string CosRoot="https://"+CosHost+"/releases/";
+    const string CosTag=CosRoot+"v2.8.1/";
+    const string GitTag="https://github.com/owner/releases/releases/download/v2.8.1/";
+    static void CheckRequests(List<string> actual,params string[] expected) {
+        string trace=string.Join("\n",actual.ToArray());
+        Check(trace==string.Join("\n",expected),"Unexpected update requests:\n"+trace);
+        actual.Clear();
+    }
+    static void CheckMirrorUpdates(string root) {
+        string dir=Path.Combine(root,"mirror");
+        Directory.CreateDirectory(dir);
+        const string version="2.8.1",repo="owner/releases";
+        string cache=Path.Combine(dir,"owner_releases-release.txt"),retry=Path.Combine(dir,"owner_releases-retry-after.txt");
+        string latest=CosRoot+"latest/update.txt",gitLatest="https://github.com/owner/releases/releases/latest/download/update.txt";
+        string hash=new string('a',64),other=Manifest("2.8.2",hash),manifest=Manifest(version,hash);
+        string files="schema=1\nversion="+version+"\npack-size=4\nfile="+hash+"|2|0|4|app/SkynettMiniMap.exe\n";
+        var calls=new List<string>();
+        var service=new UpdateService(repo,dir,(uri,limit)=> {
+            calls.Add(uri.AbsoluteUri);
+            return Encoding.UTF8.GetBytes(uri.Host==CosHost?manifest:other);
+        });
+        foreach(string relative in new[]{"latest/update.txt","v2.8.1/update.txt","v2.8.1/files.txt","v2.8.1/files.pack","v2.8.1/SCUM-MiniMap-Setup-2.8.1.exe"})
+            Check(service.MirrorUri(relative).AbsoluteUri==CosRoot+relative,"COS release layout for "+relative);
+        Check(new UpdateService(repo,dir,null,CosRoot).MirrorUri("latest/update.txt").AbsoluteUri==latest,"Trailing mirror slash normalized");
+        foreach(string disabled in new string[]{null,""})
+            Check(new UpdateService(repo,dir,null,disabled).MirrorUri("latest/update.txt")==null,"Mirror disabled");
+        foreach(string invalid in new[]{"releases","http://"+CosHost,"https://user@"+CosHost,"https://"+CosHost+":444","https://"+CosHost+"/?q=1","https://"+CosHost+"/#x"})
+            Reject(()=>new UpdateService(repo,dir,null,invalid),"Invalid mirror base rejected: "+invalid);
+        var packUri=new Uri(CosRoot+"v1.2.3/files.pack");
+        Check(UpdateService.AllowedDownloadUri(packUri,false) && !UpdateService.AllowedDownloadUri(packUri,true),"COS host approved only for release assets");
+        foreach(string invalid in new[]{"https://evil-1325504133.cos.ap-beijing.myqcloud.com/x","http://"+CosHost+"/x","https://"+CosHost+":444/x","https://user@"+CosHost+"/x"})
+            Check(!UpdateService.AllowedDownloadUri(new Uri(invalid),false),"Unapproved COS endpoint rejected");
+
+        File.WriteAllText(retry,DateTime.UtcNow.AddHours(1).ToString("o"));
+        Check(service.Check(true).VersionText==version,"Working mirror precedes GitHub cooldown");
+        CheckRequests(calls,latest);
+        Check(File.ReadAllText(cache)==manifest && File.Exists(retry),"Mirror saves cache and preserves GitHub cooldown");
+        Check(service.Check(true).VersionText==version,"Fresh cache precedes both sources and cooldown");
+        CheckRequests(calls);
+        File.Delete(cache);File.Delete(retry);
+
+        var busy=new WebException("Fixture mirror HTTP 429.",null,WebExceptionStatus.ProtocolError,null);
+        service=new UpdateService(repo,dir,(uri,limit)=> {
+            calls.Add(uri.AbsoluteUri);
+            if(uri.Host==CosHost)throw busy;
+            return Encoding.UTF8.GetBytes(uri.AbsoluteUri==gitLatest?other:uri.AbsolutePath.EndsWith("files.txt")?files:manifest);
+        });
+        var previousLog=UpdateService.SourceFailureLog;
+        string loggedSource=null;Exception loggedError=null;int logs=0;
+        try {
+            UpdateService.SourceFailureLog=(source,ex)=> { logs++;loggedSource=source;loggedError=ex;throw new IOException("Fixture log failure."); };
+            Check(service.Check(true).VersionText=="2.8.2","Mirror failure returns GitHub latest");
+            CheckRequests(calls,latest,gitLatest);
+            Check(!File.Exists(retry),"Mirror throttling leaves GitHub cooldown clear");
+            Check(service.CheckVersion(version).VersionText==version && service.CheckFiles(version).VersionText==version,"Pinned reads use remaining source");
+            CheckRequests(calls,GitTag+"update.txt",GitTag+"files.txt");
+            Check(logs==1 && loggedSource=="UpdateMirror" && Object.ReferenceEquals(loggedError,busy),"Mirror failure logged once with original exception");
+        } finally { UpdateService.SourceFailureLog=previousLog; }
+
+        service=new UpdateService(repo,dir,(uri,limit)=> {
+            calls.Add(uri.AbsoluteUri);
+            return Encoding.UTF8.GetBytes(uri.Host==CosHost?other:manifest);
+        });
+        Reject(()=>service.CheckVersion("../latest"),"Invalid version rejected before mirror access");
+        CheckRequests(calls);
+        Check(service.CheckVersion(version).VersionText==version,"Stale pinned mirror manifest falls back");
+        CheckRequests(calls,CosTag+"update.txt",GitTag+"update.txt");
+        service=new UpdateService(repo,dir,(uri,limit)=> {
+            calls.Add(uri.AbsoluteUri);
+            return Encoding.UTF8.GetBytes(uri.Host==CosHost?files.Replace(version,"2.8.2"):files);
+        });
+        Check(service.CheckFiles(version).VersionText==version,"Stale mirror file manifest falls back");
+        CheckRequests(calls,CosTag+"files.txt",GitTag+"files.txt");
+        CheckMirrorTransfers(dir);
+    }
+    static void CheckMirrorTransfers(string dir) {
+        const string version="2.8.1",repo="owner/releases",installer="SCUM-MiniMap-Setup-2.8.1.exe";
+        var calls=new List<string>();
+        var service=new UpdateService(repo,dir,null);
+        byte[] bytes={7,8,9};
+        service.RangeTransport=(uri,offset,length,output,received,cancel)=> {
+            calls.Add(uri.AbsoluteUri);
+            Check(offset==12 && length==3,"Range coordinates preserved");
+            if(uri.Host==CosHost) { output.Write(new byte[8],0,8);throw new IOException("Broken mirror range."); }
+            output.Write(bytes,0,bytes.Length);
+        };
+        using(var output=new MemoryStream()) {
+            output.WriteByte(6);
+            service.FetchRange(version,12,3,output,null,CancellationToken.None);
+            Check(BitConverter.ToString(output.ToArray())=="06-07-08-09","Range retry truncates mirror bytes and preserves prefix");
+        }
+        CheckRequests(calls,CosTag+"files.pack",GitTag+"files.pack");
+        foreach(bool abortRequest in new[]{false,true})using(var cts=new CancellationTokenSource())using(var output=new MemoryStream()) {
+            service=new UpdateService(repo,dir,null);
+            service.RangeTransport=(uri,offset,length,stream,received,cancel)=> {
+                calls.Add(uri.AbsoluteUri);
+                if(abortRequest) { cts.Cancel();throw new WebException("Request aborted."); }
+                throw new OperationCanceledException();
+            };
+            bool cancelled=false;
+            try { service.FetchRange(version,0,1,output,null,cts.Token); } catch(OperationCanceledException) { cancelled=true; }
+            Check(cancelled,"Range cancellation propagated");
+            CheckRequests(calls,CosTag+"files.pack");
+            service.RangeTransport=(uri,offset,length,stream,received,cancel)=> { calls.Add(uri.AbsoluteUri);stream.WriteByte(7); };
+            service.FetchRange(version,0,1,output,null,CancellationToken.None);
+            CheckRequests(calls,CosTag+"files.pack");
+        }
+
+        byte[] setup=Encoding.UTF8.GetBytes("MZ mirror installer fixture"),corrupt=(byte[])setup.Clone();
+        corrupt[2]^=1;
+        string manifest=InstallerManifest(version,Sha(setup),setup.Length);
+        var release=UpdateRelease.Parse(manifest);
+        foreach(bool corruptMirror in new[]{true,false}) {
+            service=new UpdateService(repo,dir,(uri,limit)=> { calls.Add(uri.AbsoluteUri);return Encoding.UTF8.GetBytes(manifest); });
+            string target=Path.Combine(dir,corruptMirror?"fallback.exe":"mirror.exe"),firstPartial=null;
+            service.StreamTransport=(uri,expected,output,progress,cancel)=> {
+                calls.Add(uri.AbsoluteUri);
+                string partial=((FileStream)output).Name;
+                if(firstPartial==null)firstPartial=partial;
+                else Check(firstPartial!=partial && !File.Exists(firstPartial),"Failed mirror staging removed before fresh GitHub download");
+                byte[] content=uri.Host==CosHost && corruptMirror?corrupt:setup;
+                output.Write(content,0,content.Length);
+            };
+            service.DownloadInstaller(release,target,null,CancellationToken.None);
+            CheckBytes(target,setup,"Verified installer published");
+            Check(Directory.GetFiles(dir,"*.partial").Length==0,"Installer leaves no partial files");
+            if(corruptMirror)CheckRequests(calls,CosTag+"update.txt",CosTag+installer,GitTag+installer);
+            else CheckRequests(calls,CosTag+"update.txt",CosTag+installer);
+        }
+        using(var cts=new CancellationTokenSource()) {
+            service=new UpdateService(repo,dir,(uri,limit)=> { calls.Add(uri.AbsoluteUri);cts.Cancel();throw new WebException("Pinned request aborted."); });
+            string target=Path.Combine(dir,"cancelled-pin.exe");
+            bool cancelled=false;
+            try { service.DownloadInstaller(release,target,null,cts.Token); } catch(OperationCanceledException) { cancelled=true; }
+            Check(cancelled && !File.Exists(target),"Cancellation during installer re-pin stops download");
+            CheckRequests(calls,CosTag+"update.txt");
+        }
     }
     static int Main() {
         CheckSchedule();
@@ -496,7 +636,7 @@ static class UpdateTests {
             Reject(()=>new UpdateService("owner/repo/../../evil",root,null),"Invalid repository accepted");
             int requests=0;
             Func<Uri,int,byte[]> transport=(url,limit)=>{ requests++; return url.AbsolutePath.EndsWith("update.txt")?Encoding.UTF8.GetBytes(manifest):binary; };
-            var service=new UpdateService("owner/releases",root,transport);
+            var service=new UpdateService("owner/releases",root,transport,null);
             Check(service.ManifestUri.AbsoluteUri=="https://github.com/owner/releases/releases/latest/download/update.txt","Manifest endpoint");
             Check(service.DownloadUri(release).AbsoluteUri=="https://github.com/owner/releases/releases/download/v1.2.10/SkynettMiniMap.exe","Pinned download endpoint");
             service.Check(false); service.Check(false); service.Check(true);
@@ -507,7 +647,7 @@ static class UpdateTests {
             service.Check(true); Check(requests==2,"Manual check refreshes after a minute");
             File.WriteAllText(cache,"broken"); service.Check(true); Check(requests==3,"Corrupt cache is refreshed");
             File.SetLastWriteTimeUtc(cache,DateTime.UtcNow.AddHours(-2));
-            var offline=new UpdateService("owner/releases",root,(url,limit)=>{throw new WebException("offline");});
+            var offline=new UpdateService("owner/releases",root,(url,limit)=>{throw new WebException("offline");},null);
             Reject(()=>offline.Check(false),"Stale cache reported as current when offline");
             File.WriteAllText(Path.Combine(root,"owner_releases-retry-after.txt"),DateTime.UtcNow.AddMinutes(5).ToString("o"));
             Reject(()=>service.Check(true),"Persisted cooldown ignored");
@@ -525,7 +665,7 @@ static class UpdateTests {
             Check(File.Exists(destination),"Verified download missing");
             Reject(()=>service.Download(release,destination),"Existing executable overwritten");
             Check(File.ReadAllBytes(destination).Length==binary.Length,"Existing download changed");
-            var corrupt=new UpdateService("owner/releases",root,(url,limit)=>Encoding.UTF8.GetBytes(url.AbsolutePath.EndsWith("update.txt")?manifest:"MZcorrupt"));
+            var corrupt=new UpdateService("owner/releases",root,(url,limit)=>Encoding.UTF8.GetBytes(url.AbsolutePath.EndsWith("update.txt")?manifest:"MZcorrupt"),null);
             Reject(()=>corrupt.Download(release,Path.Combine(root,"corrupt.exe")),"Bad checksum accepted");
             Check(!File.Exists(Path.Combine(root,"corrupt.exe")),"Corrupt download retained");
             Check(Directory.GetFiles(root,"*.partial").Length==0,"Partial download retained");
@@ -539,7 +679,8 @@ static class UpdateTests {
             CheckCancelledHelperStartup(root);
             CheckInstallerUpdates(root);
             CheckFileUpdates(root);
-            Console.WriteLine("Passed "+count+" GitHub updater regression checks.");
+            CheckMirrorUpdates(root);
+            Console.WriteLine("Passed "+count+" updater regression checks.");
             return 0;
         } catch(Exception ex) { Console.Error.WriteLine(ex); return 1; }
         finally {

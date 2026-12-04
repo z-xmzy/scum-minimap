@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.8.1] - 2026-12-04
+
+- 国内更新源：检查更新和下载先走腾讯云 COS（北京），连不上或文件不对再自动退回 GitHub，增量更新照常只下载变化的文件。连不上 GitHub 的玩家也能自动更新了。Updates now come from a Tencent Cloud COS mirror in Beijing first and fall back to GitHub automatically; incremental updates still download only changed files.
+
 ## [2.8.0] - 2026-12-03
 
 - 开飞机识别：离地 25 米以上、速度 18 m/s 以上持续 2.5 秒就当作在飞，落地停稳后自动恢复。飞行时导航改为直线指向目的地，路口语音暂停，不记录轨迹学习；小地图和队友那边的自己显示成小飞机图标（老版本的队友仍看到箭头，不会断线）。Flight detection: above 25 m ground clearance at 18 m/s or more for 2.5 s counts as flying. While flying, navigation draws a straight line to the destination, junction voice is paused, route learning is skipped, and you and flying teammates are drawn as a small plane (older versions still see an arrow).

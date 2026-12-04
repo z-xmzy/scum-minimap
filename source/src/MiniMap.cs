@@ -1743,7 +1743,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.8.0";
+        public const string VersionString = "2.8.1";
 
 
 
@@ -2025,6 +2025,7 @@ namespace ScumMiniMap {
 
 
                     Path.Combine(Program.UserDataDirectory,"updates"), null);
+                UpdateService.SourceFailureLog=Program.LogException;
 
 
 

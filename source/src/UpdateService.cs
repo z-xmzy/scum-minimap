@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Security.Principal;
 using System.Security.AccessControl;
 
@@ -80,15 +81,51 @@ namespace ScumMiniMap {
         // Set to the release repository before distributing a build. No credentials are shipped.
         // This fork publishes its own releases; never fall back to the upstream repository.
         public const string Repository = "z-xmzy/scum-minimap";
+        public const string MirrorBase="https://scum-minimap-1325504133.cos.ap-beijing.myqcloud.com/releases";
+        const string MirrorHost="scum-minimap-1325504133.cos.ap-beijing.myqcloud.com";
         readonly string repository;
         readonly string cacheDirectory;
+        readonly string mirrorBase;
         readonly Func<Uri,int,byte[]> fetch;
-        public UpdateService(string repo, string cache, Func<Uri,int,byte[]> transport) {
+        volatile bool mirrorFailed;
+        internal static Action<string,Exception> SourceFailureLog;
+        public UpdateService(string repo,string cache,Func<Uri,int,byte[]> transport):this(repo,cache,transport,MirrorBase) {}
+        public UpdateService(string repo,string cache,Func<Uri,int,byte[]> transport,string mirrorBase) {
             if(!Regex.IsMatch(repo ?? "",@"\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]*\z"))
                 throw new InvalidOperationException("The GitHub update repository has not been configured.");
+            if(!string.IsNullOrEmpty(mirrorBase)) {
+                Uri uri;
+                if(!Uri.TryCreate(mirrorBase,UriKind.Absolute,out uri) || uri.Scheme!=Uri.UriSchemeHttps ||
+                   !uri.IsDefaultPort || uri.UserInfo!="" || uri.Query!="" || uri.Fragment!="")
+                    throw new ArgumentException("Invalid update mirror base URI.","mirrorBase");
+                this.mirrorBase=uri.AbsoluteUri.TrimEnd('/');
+            }
             repository=repo;
             cacheDirectory=cache;
             fetch=transport ?? Fetch;
+        }
+        public Uri MirrorUri(string relative) { return mirrorBase==null?null:new Uri(mirrorBase+"/"+relative); }
+        bool UseMirror { get { return mirrorBase!=null && !mirrorFailed; } }
+        void RecordMirrorFailure(Exception ex) {
+            mirrorFailed=true;
+            try {
+                var log=SourceFailureLog;
+                if(log!=null)log("UpdateMirror",ex);
+            } catch {}
+            var web=ex as WebException;
+            if(web!=null && web.Response!=null)try { web.Response.Close(); } catch {}
+        }
+        T TryMirror<T>(string relative,Func<Uri,T> read,CancellationToken cancel) where T:class {
+            cancel.ThrowIfCancellationRequested();
+            if(!UseMirror)return null;
+            try { return read(MirrorUri(relative)); }
+            catch(OperationCanceledException) { throw; }
+            catch(Exception ex) {
+                cancel.ThrowIfCancellationRequested();
+                RecordMirrorFailure(ex);
+            }
+            cancel.ThrowIfCancellationRequested();
+            return null;
         }
         public Uri ManifestUri { get { return new Uri("https://github.com/"+repository+"/releases/latest/download/update.txt"); } }
         public Uri DownloadUri(UpdateRelease release) {
@@ -100,19 +137,25 @@ namespace ScumMiniMap {
             string cachePath=Path.Combine(cacheDirectory,repository.Replace('/','_')+"-release.txt");
             string retryPath=Path.Combine(cacheDirectory,repository.Replace('/','_')+"-retry-after.txt");
             try {
-                DateTime retry;
-                if(File.Exists(retryPath) && DateTime.TryParse(File.ReadAllText(retryPath),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out retry) && retry.ToUniversalTime()>DateTime.UtcNow)
-                    throw new UpdateRetryException(retry.ToUniversalTime());
                 TimeSpan age=DateTime.UtcNow-File.GetLastWriteTimeUtc(cachePath);
                 if(File.Exists(cachePath) && age>=TimeSpan.Zero && age<TimeSpan.FromMinutes(manual?1:60))
                     return UpdateRelease.Parse(File.ReadAllText(cachePath));
-            } catch(UpdateRetryException) { throw; }
-              catch(IOException) {} catch(UnauthorizedAccessException) {} catch(FormatException) {}
-            try {
-                string manifest=Encoding.UTF8.GetString(fetch(ManifestUri,4096));
-                UpdateRelease release=UpdateRelease.Parse(manifest);
+            } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(FormatException) {}
+            Func<Uri,UpdateRelease> read=uri=> {
+                string manifest=Encoding.UTF8.GetString(fetch(uri,4096));
+                var release=UpdateRelease.Parse(manifest);
                 TrySave(cachePath,manifest);
                 return release;
+            };
+            var mirrored=TryMirror("latest/update.txt",read,CancellationToken.None);
+            if(mirrored!=null)return mirrored;
+            try {
+                DateTime retry;
+                if(File.Exists(retryPath) && DateTime.TryParse(File.ReadAllText(retryPath),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out retry) && retry.ToUniversalTime()>DateTime.UtcNow)
+                    throw new UpdateRetryException(retry.ToUniversalTime());
+            } catch(IOException) {} catch(UnauthorizedAccessException) {}
+            try {
+                return read(ManifestUri);
             } catch(WebException ex) {
                 var response=ex.Response as HttpWebResponse;
                 if(response!=null) using(response) {
@@ -126,15 +169,22 @@ namespace ScumMiniMap {
                 throw;
             }
         }
-        public UpdateRelease CheckVersion(string version) {
-            // A downloaded older release remains verifiable after a newer one becomes latest.
+        static Version PinnedVersion(string version) {
             Version parsed;
             if(!Regex.IsMatch(version??"",@"\A(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z") ||
                 !Version.TryParse(version+".0",out parsed))throw new FormatException("Invalid pinned update version.");
-            var uri=new Uri("https://github.com/"+repository+"/releases/download/v"+version+"/update.txt");
-            var release=UpdateRelease.Parse(Encoding.UTF8.GetString(fetch(uri,4096)));
-            if(release.Version!=parsed)throw new InvalidDataException("The pinned update manifest describes a different version.");
-            return release;
+            return parsed;
+        }
+        public UpdateRelease CheckVersion(string version) { return CheckVersion(version,CancellationToken.None); }
+        UpdateRelease CheckVersion(string version,CancellationToken cancel) {
+            var parsed=PinnedVersion(version);
+            string relative="v"+version+"/update.txt";
+            Func<Uri,UpdateRelease> read=uri=> {
+                var release=UpdateRelease.Parse(Encoding.UTF8.GetString(fetch(uri,4096)));
+                if(release.Version!=parsed)throw new InvalidDataException("The pinned update manifest describes a different version.");
+                return release;
+            };
+            return TryMirror(relative,read,cancel)??read(new Uri("https://github.com/"+repository+"/releases/download/"+relative));
         }
         public static DateTime RetryAfter(string value, DateTime now) {
             double seconds;
@@ -167,16 +217,40 @@ namespace ScumMiniMap {
         }
         // files.txt is read from the pinned tag, never from "latest", so it always matches the checked version.
         public FileManifest CheckFiles(string version) {
-            var uri=new Uri("https://github.com/"+repository+"/releases/download/v"+version+"/files.txt");
-            var manifest=FileManifest.Parse(Encoding.UTF8.GetString(fetch(uri,FileManifest.MaxManifestBytes)));
-            if(manifest.VersionText!=version)throw new InvalidDataException("The file manifest describes a different version.");
-            return manifest;
+            PinnedVersion(version);
+            string relative="v"+version+"/files.txt";
+            Func<Uri,FileManifest> read=uri=> {
+                var manifest=FileManifest.Parse(Encoding.UTF8.GetString(fetch(uri,FileManifest.MaxManifestBytes)));
+                if(manifest.VersionText!=version)throw new InvalidDataException("The file manifest describes a different version.");
+                return manifest;
+            };
+            return TryMirror(relative,read,CancellationToken.None)??read(new Uri("https://github.com/"+repository+"/releases/download/"+relative));
         }
         public Uri PackUri(string version) { return new Uri("https://github.com/"+repository+"/releases/download/v"+version+"/files.pack"); }
         // Test seam for range downloads.
         internal Action<Uri,long,long,Stream,Action<long>,System.Threading.CancellationToken> RangeTransport=null;
         public void FetchRange(string version,long offset,long length,Stream output,Action<long> received,System.Threading.CancellationToken cancel) {
-            (RangeTransport!=null?RangeTransport:RangeBounded)(PackUri(version),offset,length,output,received,cancel);
+            cancel.ThrowIfCancellationRequested();
+            PinnedVersion(version);
+            var download=RangeTransport??RangeBounded;
+            if(UseMirror) {
+                long start=output.CanSeek?output.Position:0;
+                try {
+                    download(MirrorUri("v"+version+"/files.pack"),offset,length,output,received,cancel);
+                    cancel.ThrowIfCancellationRequested();
+                    return;
+                } catch(OperationCanceledException) { throw; }
+                  catch(Exception ex) {
+                    cancel.ThrowIfCancellationRequested();
+                    RecordMirrorFailure(ex);
+                    if(!output.CanSeek)throw;
+                    output.SetLength(start);output.Position=start;
+                }
+            }
+            cancel.ThrowIfCancellationRequested();
+            try { download(PackUri(version),offset,length,output,received,cancel); }
+            catch { cancel.ThrowIfCancellationRequested();throw; }
+            cancel.ThrowIfCancellationRequested();
         }
         internal static void RangeBounded(Uri uri,long offset,long length,Stream output,Action<long> received,System.Threading.CancellationToken cancel) {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
@@ -216,13 +290,31 @@ namespace ScumMiniMap {
         // Streams the installer to a new file with progress; the multi-hundred-MB asset is never held in memory.
         public void DownloadInstaller(UpdateRelease release,string destination,Action<long,long> progress,System.Threading.CancellationToken cancel) {
             if(!release.IsInstaller)throw new InvalidOperationException("The release does not publish an installer.");
-            var authoritative=CheckVersion(release.VersionText);
-            if(authoritative.InstallerSha256!=release.InstallerSha256 || authoritative.InstallerSize!=release.InstallerSize)
-                throw new InvalidDataException("The release identity changed. Check for updates again.");
-            string staging=destination+"."+Guid.NewGuid().ToString("N")+".partial";
+            string staging=null;
             try {
-                using(var output=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                    (StreamTransport!=null?StreamTransport:StreamBounded)(DownloadUri(release),release.InstallerSize,output,progress,cancel);
+                var authoritative=CheckVersion(release.VersionText,cancel);
+                cancel.ThrowIfCancellationRequested();
+                if(authoritative.InstallerSha256!=release.InstallerSha256 || authoritative.InstallerSize!=release.InstallerSize)
+                    throw new InvalidDataException("The release identity changed. Check for updates again.");
+                Func<Uri,string> stage=uri=>StageInstaller(uri,release,destination,progress,cancel);
+                staging=TryMirror("v"+release.VersionText+"/"+release.InstallerName,stage,cancel)??stage(DownloadUri(release));
+                cancel.ThrowIfCancellationRequested();
+                File.Move(staging,destination);staging=null;
+            } catch { cancel.ThrowIfCancellationRequested();throw; }
+              finally { if(staging!=null)DeletePartial(staging); }
+        }
+        static void DeletePartial(string path) {
+            try { File.Delete(path); } catch(IOException) {} catch(UnauthorizedAccessException) {}
+        }
+        string StageInstaller(Uri uri,UpdateRelease release,string destination,Action<long,long> progress,CancellationToken cancel) {
+            cancel.ThrowIfCancellationRequested();
+            string staging=destination+"."+Guid.NewGuid().ToString("N")+".partial";
+            bool discard=false;
+            try {
+                using(var output=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                    discard=true;
+                    (StreamTransport!=null?StreamTransport:StreamBounded)(uri,release.InstallerSize,output,progress,cancel);
+                }
                 cancel.ThrowIfCancellationRequested();
                 string actual;
                 using(var sha=SHA256.Create()) using(var stream=File.OpenRead(staging))
@@ -231,8 +323,9 @@ namespace ScumMiniMap {
                     throw new InvalidDataException("Update checksum mismatch. The download was discarded.");
                 using(var stream=File.OpenRead(staging)) if(stream.ReadByte()!='M' || stream.ReadByte()!='Z')
                     throw new InvalidDataException("The update is not a Windows executable.");
-                File.Move(staging,destination);
-            } finally { try { if(File.Exists(staging)) File.Delete(staging); } catch(IOException) {} catch(UnauthorizedAccessException) {} }
+                cancel.ThrowIfCancellationRequested();
+                discard=false;return staging;
+            } finally { if(discard)DeletePartial(staging); }
         }
         // Test seam for the streaming transport (uri, expected size, output, progress, cancel).
         internal Action<Uri,long,Stream,Action<long,long>,System.Threading.CancellationToken> StreamTransport=null;
@@ -276,7 +369,7 @@ namespace ScumMiniMap {
         internal static bool AllowedDownloadUri(Uri uri,bool steam) {
             if(uri==null || !uri.IsAbsoluteUri || uri.Scheme!=Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo!="")return false;
             string host=uri.DnsSafeHost.ToLowerInvariant();
-            return steam?host=="steamcommunity.com":host=="github.com" || host=="release-assets.githubusercontent.com" || host=="objects.githubusercontent.com" || host=="github-releases.githubusercontent.com";
+            return steam?host=="steamcommunity.com":host==MirrorHost || host=="github.com" || host=="release-assets.githubusercontent.com" || host=="objects.githubusercontent.com" || host=="github-releases.githubusercontent.com";
         }
         static byte[] Fetch(Uri uri,int limit) { return FetchBounded(uri,limit,false); }
         internal static byte[] FetchBounded(Uri uri,int limit,bool steam) {
