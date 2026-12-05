@@ -609,6 +609,12 @@ SecTrackingZoom|Śledzenie i przybliżenie
 SecBunkerMap|Mapa bunkra
 BunkerMiniZoom|Przybliżenie minimapy w bunkrach
 BunkerMiniZoomHelp|Oddzielne od zwykłego przybliżenia minimapy. Przy 1 minimapa pokazuje około 30 m; mniejsze wartości pokazują więcej bunkra, większe przybliżają. Klawisze przybliżenia w bunkrze też zmieniają tę wartość.
+BunkerPeerSurface|Powierzchnia
+BunkerPeerUnderground|Pod ziemią
+BunkerAllFloors|Wszystkie piętra
+BunkerFloorNumber|Poziom -{0}
+BunkerStairwell|Klatka schodowa
+BunkerMedicalCabinet|Szafka ze strzykawkami
 SecondsAgo|{0} s temu
 SectorCentre| / Środek sektora
 SelectAll|Zaznacz wszystko

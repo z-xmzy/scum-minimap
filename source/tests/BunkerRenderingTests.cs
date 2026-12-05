@@ -20,6 +20,7 @@ class BunkerRenderingTests {
     static void Run(string[] args) {
         Directory.CreateDirectory(args[0]);var assembly=typeof(MapWindow).Assembly;
         var atlas=assembly.GetType("ScumMiniMap.BunkerAtlas").GetMethod("Load",F).Invoke(null,new object[]{Path.Combine(Path.GetDirectoryName(assembly.Location),"assets","bunkers")});
+        Check(((Array)Get(atlas,"Floors")).Cast<object>().Concat(((Array)Get(atlas,"Views")).Cast<object>()).All(f=>(string)Get(f,"Kind")!="secret"),"secret bunkers have no map");
         string expected=Environment.GetEnvironmentVariable("SCUM_TEST_BUNKER")??"B_2_Research_Facility";
         var floor=((Array)Get(atlas,"Floors")).Cast<object>().Where(f=>(string)Get(f,"BunkerId")==expected).OrderBy(f=>expected=="B_2_Research_Facility"?(double)Get(f,"SurfaceZ"):-((float[])Get(f,"Tiles")).Length).First();
         // Select a model grid cell, not a captured player report.
@@ -29,6 +30,8 @@ class BunkerRenderingTests {
         double step=(double)Get(floor,"CellSize");var p=new Position { X=(double)Get(floor,"MaxX")-(col+.5)*step,Y=(double)Get(floor,"MaxY")-(row+.5)*step,Z=tiles[offset+cell]+92,Yaw=40 };
         if(args.Length==5) { p.X=double.Parse(args[2],System.Globalization.CultureInfo.InvariantCulture);p.Y=double.Parse(args[3],System.Globalization.CultureInfo.InvariantCulture);p.Z=double.Parse(args[4],System.Globalization.CultureInfo.InvariantCulture); }
         using(var window=new MapWindow(Path.Combine(args[0],"profile"),true)) {
+            // The single-floor checks below run with the all-floors full map off; it is checked at the end.
+            Set(window,"bunkerAllFloors",false);
             Set(window,"position",p);Set(window,"updated",DateTime.UtcNow.AddMilliseconds(-600));
             var load=(System.Threading.Tasks.Task)Get(window,"bunkerLoad");Check(load.Wait(10000),"asynchronous atlas completes");
             Call(window,"ObserveBunker");Set(window,"updated",DateTime.UtcNow);Call(window,"ObserveBunker");
@@ -117,6 +120,72 @@ class BunkerRenderingTests {
             Check((bool)Call(window,"WpfWaypoint","Synthetic bunker marker",null),"one-click current-position marker saves indoors");
             var saved=(MapZone[])Get(Call(window,"WpfSnapshot",true),"Saved");
             Check(saved.Any(z=>z.Name=="Synthetic bunker marker"&&Math.Abs(z.Centroid.X-mapped.X)<1e-6),"indoor marker retains world-coordinate alignment");
+            // Teammates are matched to bunker floors: same floor plain, other floors and the surface tagged.
+            var surfaceType=assembly.GetType("ScumMiniMap.WpfMapSurface");var tagMethod=surfaceType.GetMethod("PeerLayerTag",F);
+            var mini=Call(window,"WpfSnapshot",false);var currentId=(string)Get(mini,"BunkerCurrentView");
+            var sameView=Call(window,"WpfPeerBunkerView","peer-same",new Position { X=p.X,Y=p.Y,Z=p.Z });
+            Check(sameView!=null&&(string)Get(sameView,"Id")==currentId&&tagMethod.Invoke(null,new object[]{mini,sameView})==null,"teammate on the same floor is drawn plainly");
+            var surfacePeer=Call(window,"WpfPeerBunkerView","peer-surface",new Position { X=500000,Y=500000,Z=50000 });
+            Check(surfacePeer==null&&(string)tagMethod.Invoke(null,new object[]{mini,null})==ScumMiniMap.Localization.Get("BunkerPeerSurface"),"teammate on the surface is tagged on the bunker map");
+            object otherView=null;Position otherAt=null;
+            foreach(var view in views.Where(v=>(string)Get(v,"Id")!=currentId)) {
+                var o=(int[])Get(view,"TileOffsets");var t=(float[])Get(view,"Tiles");int vw=(int)Get(view,"Width"),vc=(vw+7)/8;double vs=(double)Get(view,"CellSize");
+                for(int ti=0;ti<o.Length&&otherView==null;ti++)if(o[ti]>=0)for(int k=0;k<64&&otherView==null;k+=7)if(!float.IsNaN(t[o[ti]+k])) {
+                    var at=new Position { X=(double)Get(view,"MaxX")-((ti%vc)*8+k%8+.5)*vs,Y=(double)Get(view,"MaxY")-((ti/vc)*8+k/8+.5)*vs,Z=t[o[ti]+k]+92 };
+                    var found=Call(window,"WpfPeerBunkerView","peer-probe-"+ti+"-"+k,at);
+                    if(found!=null&&(string)Get(found,"Id")!=currentId&&(string)Get(found,"BunkerId")==expected) {otherView=found;otherAt=at;}
+                }
+                if(otherView!=null)break;
+            }
+            Check(otherView!=null,"a teammate position on another floor of the bunker is found");
+            string otherTag=(string)tagMethod.Invoke(null,new object[]{mini,otherView});
+            Check(otherTag!=null&&(otherTag.StartsWith("↑ ")||otherTag.StartsWith("↓ "))&&((double)Get(otherView,"SurfaceZ")>(double)Get(Get(mini,"Bunker"),"SurfaceZ"))==otherTag.StartsWith("↑"),"teammate on another floor is tagged with that floor and up/down: "+otherTag);
+            Call(window,"WpfPeerBunkerView","peer-stairs",otherAt);
+            var stairs=Call(window,"WpfPeerBunkerView","peer-stairs",new Position { X=otherAt.X+50,Y=otherAt.Y,Z=otherAt.Z+6000 });
+            Check(stairs==otherView,"a teammate between floors keeps the last floor briefly");
+            var surfaceState=Activator.CreateInstance(assembly.GetType("ScumMiniMap.WpfMapState"),true);
+            Check((string)tagMethod.Invoke(null,new object[]{surfaceState,otherView})==ScumMiniMap.Localization.Get("BunkerPeerUnderground")&&tagMethod.Invoke(null,new object[]{surfaceState,null})==null,"surface map tags teammates who are underground");
+            // All floors side by side on the full map, each with its floor number.
+            var floors=views.Where(v=>(int)Get(v,"Level")>0).ToArray();
+            Call(window,"WpfSelectBunkerView","*all");
+            if(floors.Length<2) {
+                // Research facilities, the naval base and the airbase are a single floor.
+                var single=Call(window,"WpfSnapshot",true);
+                Check(Get(Get(single,"Bunker"),"Panels")==null&&(string)Call(window,"get_WpfBunkerViewSelection")!="*all","single-floor facility is not split into floors");
+            } else {
+            Check((string)Call(window,"get_WpfBunkerViewSelection")=="*all","all-floors view can be selected");
+            object all=null;for(int i=0;i<500;i++) {all=Call(window,"WpfSnapshot",true);if(Get(Get(all,"Bunker"),"Panels")!=null)break;Thread.Sleep(20);}
+            var allFloor=Get(all,"Bunker");var panels=((Array)Get(allFloor,"Panels")).Cast<object>().ToArray();
+            Check(panels.Length==floors.Length&&Get(all,"BunkerImage")!=null,"all-floors view holds every floor of the bunker: "+panels.Length);
+            Check(panels.Select(x=>(int)Get(x,"Level")).SequenceEqual(Enumerable.Range(1,panels.Length))&&panels.Zip(panels.Skip(1),(a,b)=>(double)Get(Get(a,"View"),"SurfaceZ")>=(double)Get(Get(b,"View"),"SurfaceZ")).All(x=>x),"floors are numbered from the top");
+            for(int i=0;i<panels.Length;i++)for(int j=i+1;j<panels.Length;j++) {
+                object a=panels[i],b=panels[j],va=Get(a,"View"),vb=Get(b,"View");
+                bool apart=(double)Get(va,"MaxX")+(double)Get(a,"OffsetX")<=(double)Get(vb,"MinX")+(double)Get(b,"OffsetX")||(double)Get(vb,"MaxX")+(double)Get(b,"OffsetX")<=(double)Get(va,"MinX")+(double)Get(a,"OffsetX")||(double)Get(va,"MaxY")+(double)Get(a,"OffsetY")<=(double)Get(vb,"MinY")+(double)Get(b,"OffsetY")||(double)Get(vb,"MaxY")+(double)Get(b,"OffsetY")<=(double)Get(va,"MinY")+(double)Get(a,"OffsetY");
+                if(!apart)Check(false,"floor panels do not overlap");
+            }
+            Check(true,"floor panels do not overlap");
+            var compositeType=assembly.GetType("ScumMiniMap.BunkerComposite");
+            var playerView=views.First(v=>(string)Get(v,"Id")==(string)Get(all,"BunkerCurrentView"));
+            var placed=(Position)compositeType.GetMethod("Place",F).Invoke(null,new object[]{allFloor,playerView,p});
+            var back=new object[]{allFloor,placed.X,placed.Y};compositeType.GetMethod("Unplace",F).Invoke(null,back);
+            Check(Math.Abs((double)back[1]-p.X)<1e-6&&Math.Abs((double)back[2]-p.Y)<1e-6,"a click on a floor panel maps back to that floor's real position");
+            {
+                var peerType=assembly.GetType("ScumMiniMap.PrivatePositions+Peer");var peers=Array.CreateInstance(peerType,2);var peerViews=Array.CreateInstance(assembly.GetType("ScumMiniMap.BunkerFloor"),2);
+                var other=floors.FirstOrDefault(v=>v!=playerView);
+                for(int k=0;k<2;k++) {
+                    var mate=Activator.CreateInstance(peerType,true);Set(mate,"Id",k==0?"g:alpha":"g:bravo");Set(mate,"Name",k==0?"Alpha":"Bravo");Set(mate,"Updated",DateTime.UtcNow);
+                    var on=k==0?playerView:other;Set(mate,"Position",new Position { X=((double)Get(on,"MinX")+(double)Get(on,"MaxX"))/2,Y=((double)Get(on,"MinY")+(double)Get(on,"MaxY"))/2,Z=(double)Get(on,"SurfaceZ")+90,Yaw=k*120 });
+                    peers.SetValue(mate,k);peerViews.SetValue(on,k);
+                }
+                Set(all,"Peers",peers);Set(all,"PeerViews",peerViews);
+                var tagMethod2=assembly.GetType("ScumMiniMap.WpfMapSurface").GetMethod("PeerLayerTag",F);
+                Check(tagMethod2.Invoke(null,new object[]{all,other})==null,"teammates on other floors need no tag on the all-floors view");
+                var wide=(FrameworkElement)Activator.CreateInstance(overviewType,true);Set(wide,"DirectTerrain",true);Set(wide,"State",all);
+                wide.Measure(new Size(1600,1000));wide.Arrange(new Rect(0,0,1600,1000));Call(wide,"PublishState",all);wide.UpdateLayout();
+                Save(wide,Path.Combine(args[0],"bunker-all-floors.png"),1600,1000);
+            }
+            }
+            Call(window,"WpfSelectBunkerView",new object[]{null});
             Set(window,"position",new Position { X=500000,Y=500000,Z=50000 });Set(window,"updated",DateTime.UtcNow.AddMilliseconds(1));Call(window,"ObserveBunker");
             Set(window,"bunkerMiniZoom",.5f);
             var outside=Call(window,"WpfSnapshot",true);Check(Get(outside,"Bunker")==null&&Equals(Get(outside,"Zoom"),worldZoom),"teleport restores world map and zoom");

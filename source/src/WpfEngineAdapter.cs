@@ -11,6 +11,7 @@ namespace ScumMiniMap {
         internal double BunkerScale=1;
         internal string BunkerCaption;
         internal string BunkerCurrentView;
+        internal BunkerFloor BunkerCurrentFloor;
         internal Position Position;
         internal DateTime Updated;
         internal MapZone Target;
@@ -23,6 +24,9 @@ namespace ScumMiniMap {
         internal bool Flying;
         internal bool PoiClustering=true;
         internal PrivatePositions.Peer[] Peers=new PrivatePositions.Peer[0];
+        // Each teammate's bunker floor, parallel to Peers (null on the surface).
+        internal BunkerFloor[] PeerViews=new BunkerFloor[0];
+        internal BunkerFloor PeerView(PrivatePositions.Peer peer) {int i=Array.IndexOf(Peers,peer);return i>=0&&i<PeerViews.Length?PeerViews[i]:null;}
         internal SharedMapMarker[] SharedMarkers=new SharedMapMarker[0];
         internal SquadRoutePlan SquadPlan,OwnRoutePlan;
         internal SquadRouteDrawing[] OtherRoutePlans=new SquadRouteDrawing[0];

@@ -939,6 +939,11 @@ namespace ScumMiniMap {
             if(Compact||State==null||ActualWidth<=0||ActualHeight<=0||p.X<0||p.Y<0||p.X>ActualWidth||p.Y>ActualHeight)return false;
             double side=MapSide(State,ActualWidth,ActualHeight,Compact);if(side<=0)return false;
             target=new DrawingPoint((float)(CameraCentre(State,ActualWidth,ActualHeight,Compact).X+(p.X-ActualWidth/2)/side),(float)(CameraCentre(State,ActualWidth,ActualHeight,Compact).Y+(p.Y-ActualHeight/2)/side));
+            // On the all-floors view a click on a floor's panel means that floor's real position.
+            if(State.Bunker!=null&&State.Bunker.Panels!=null) {
+                double x=617718-target.X*1521618.0,y=618618-target.Y*1523618.0;
+                if(BunkerComposite.Unplace(State.Bunker,ref x,ref y))target=MapWindow.ToMap(new Position {X=x,Y=y});
+            }
             return target.X>=0&&target.X<=1&&target.Y>=0&&target.Y<=1;
         }
         internal void BeginPointer(Point p) { if(Compact||State==null)return;ClearHover();drag=p;pan=CameraCentre(State,ActualWidth,ActualHeight,Compact);dragging=false; }
@@ -1041,13 +1046,17 @@ namespace ScumMiniMap {
                 }
 
             }
-            if(State.Labels&&State.Bunker!=null)foreach(var entrance in State.Bunker.Labels.Where(l=>l.Kind=="entrance"||l.Kind=="connection")) {
+            if(State.Labels&&State.Bunker!=null)foreach(var entrance in State.Bunker.Labels.Where(l=>PointKind(l.Kind))) {
                 var at=point(MapWindow.ToMap(new Position {X=entrance.X,Y=entrance.Y}));if(!VisibleMarker(at,w,h,rotation))continue;
-                dc.DrawEllipse(WpfFieldTheme.Ground,new Pen(RoomColour(entrance.Colour),2),at,6,6);
+                if(entrance.Kind=="medcab") {
+                    // Medical (syringe) cabinet: a red disc with a white cross.
+                    dc.DrawEllipse(RoomColour(entrance.Colour),new Pen(Brushes.White,1.5),at,7,7);var cross=new Pen(Brushes.White,2.2);
+                    dc.DrawLine(cross,at+new Vector(-4,0),at+new Vector(4,0));dc.DrawLine(cross,at+new Vector(0,-4),at+new Vector(0,4));
+                } else dc.DrawEllipse(WpfFieldTheme.Ground,new Pen(RoomColour(entrance.Colour),2),at,6,6);
             }
             foreach(var label in RetainedLabels(w,h)) {
                 var at=RotatePoint(label.At,-rotation,w,h);
-                if(label.Source!=null&&(label.Source.Kind=="entrance"||label.Source.Kind=="connection")) {
+                if(label.Source!=null&&PointKind(label.Source.Kind)) {
                     var anchor=point(MapWindow.ToMap(new Position {X=label.Source.X,Y=label.Source.Y}));
                     dc.DrawLine(new Pen(label.Ink,1),anchor,at);
                 }
@@ -1062,16 +1071,24 @@ namespace ScumMiniMap {
                 else if(State.Target!=null)DrawLine(dc,new[]{point(MapWindow.ToMap(State.Position)),point(State.Target.Centroid)},new Pen(routeInk,RouteThickness));
             }
             if(State.Target!=null) { var p=point(State.Target.Centroid);dc.DrawEllipse(null,new Pen(routeInk,3),p,9,9);if(!Compact)Label(dc,State.Target.DisplayName,p+new Vector(12,-30),routeInk,13); }
-            if(State.Position!=null&&(State.Bunker==null||State.BunkerCurrentView==null||State.Bunker.Id==State.BunkerCurrentView)) {
+            if(State.Bunker!=null&&State.Bunker.Panels!=null)DrawFloorTitles(dc,point);
+            var currentPanel=BunkerComposite.PanelFor(State.Bunker,State.BunkerCurrentFloor);
+            if(currentPanel!=null&&State.Position!=null) {
+                DrawPlayer(dc,point(MapWindow.ToMap(BunkerComposite.Place(State.Bunker,State.BunkerCurrentFloor,State.Position))),State.Position.Yaw,string.IsNullOrEmpty(State.LocalPeerId)?playerInk:MemberInk(State.LocalPeerId),State.Heading,State.Flying);
+            } else if(State.Position!=null&&(State.Bunker==null||State.BunkerCurrentView==null||State.Bunker.Id==State.BunkerCurrentView)) {
                 DrawPlayer(dc,point(MapWindow.ToMap(State.Position)),State.Position.Yaw,string.IsNullOrEmpty(State.LocalPeerId)?playerInk:MemberInk(State.LocalPeerId),State.Heading,State.Flying);
             }
             foreach(var peer in State.Peers) {
                 if(peer.Position==null)continue;
-                var p=point(MapWindow.ToMap(peer.Position));if(!VisibleMarker(p,w,h,rotation))continue;var ink=MemberInk(peer.Id);
+                var p=point(MapWindow.ToMap(BunkerComposite.Place(State.Bunker,State.PeerView(peer),peer.Position)));if(!VisibleMarker(p,w,h,rotation))continue;var ink=MemberInk(peer.Id);
                 // A teammate whose location is not being refreshed stays at the last known spot, faded.
                 bool heldPeer=!PrivatePositions.Live(peer.Updated,DateTime.UtcNow);if(heldPeer)dc.PushOpacity(.5);
+                // A teammate on another bunker floor, or on the other side of the ground, is faded and tagged.
+                // The marker fades more than the name so the floor tag stays readable.
+                string layer=PeerLayerTag(State,State.PeerView(peer));if(layer!=null)dc.PushOpacity(.4);
                 DrawPlayer(dc,p,peer.Position.Yaw,ink,State.Heading,peer.Flying);
-                Label(dc,peer.Name,p+new Vector(11,-18),ink,12);if(heldPeer)dc.Pop();
+                if(layer!=null) {dc.Pop();dc.PushOpacity(.8);}
+                Label(dc,layer==null?peer.Name:peer.Name+" · "+layer,p+new Vector(11,-18),ink,12);if(layer!=null)dc.Pop();if(heldPeer)dc.Pop();
             }
             }
             if(pass==MapPass.All||pass==MapPass.Shared) {
@@ -1112,10 +1129,36 @@ namespace ScumMiniMap {
                 DrawPeerEdges(dc,w,h,p=>RotatePoint(point(p),rotation,w,h));
                 if(State.Bunker!=null) {
                     dc.DrawRectangle(WpfFieldTheme.Ground,null,new Rect(0,h-(Compact?24:28),w,Compact?24:28));
-                    Label(dc,Compact?(State.Bunker.DisplayName??Localization.T("BunkerHeightLayer",State.Bunker.Rank,State.Bunker.Count)):State.BunkerCaption,new Point(8,h-(Compact?22:26)),WpfFieldTheme.Ink,Compact?11:13);
+                    Label(dc,Compact?BunkerComposite.Title(State.Bunker):State.BunkerCaption,new Point(8,h-(Compact?22:26)),WpfFieldTheme.Ink,Compact?11:13);
                 }
             }
             dc.Pop();
+        }
+        // Where a teammate stands relative to what this map shows: null on the same bunker floor
+        // (or both on the surface), otherwise the teammate's floor with an up/down arrow, the
+        // surface, or "underground" for another bunker or when this map shows the surface.
+        internal static string PeerLayerTag(WpfMapState state,BunkerFloor view) {
+            if(state==null)return null;
+            if(state.Bunker==null)return view==null?null:Localization.Get("BunkerPeerUnderground");
+            if(view==null)return Localization.Get("BunkerPeerSurface");
+            if(view.Id==state.Bunker.Id||BunkerComposite.PanelFor(state.Bunker,view)!=null)return null;
+            if(view.BunkerId!=state.Bunker.BunkerId)return Localization.Get("BunkerPeerUnderground");
+            return (view.SurfaceZ>state.Bunker.SurfaceZ?"↑ ":"↓ ")+BunkerComposite.Title(view);
+        }
+        // All-floors view: each floor's number above its panel, the player's floor highlighted,
+        // and the teammates standing on that floor.
+        void DrawFloorTitles(DrawingContext dc,Func<DrawingPoint,Point> point) {
+            foreach(var panel in State.Bunker.Panels) {
+                var v=panel.View;bool here=BunkerComposite.PanelFor(State.Bunker,State.BunkerCurrentFloor)==panel;
+                var topLeft=point(MapWindow.ToMap(new Position {X=v.MaxX+panel.OffsetX,Y=v.MaxY+panel.OffsetY}));
+                var bottomRight=point(MapWindow.ToMap(new Position {X=v.MinX+panel.OffsetX,Y=v.MinY+panel.OffsetY}));
+                var ink=here?WpfFieldTheme.Accent:WpfFieldTheme.Ink;
+                dc.DrawRectangle(null,new Pen(here?WpfFieldTheme.Accent:WpfFieldTheme.Muted,here?2.5:1),new Rect(topLeft,bottomRight));
+                var names=State.Peers.Where(peer=>peer.Position!=null&&BunkerComposite.PanelFor(State.Bunker,State.PeerView(peer))==panel).Select(peer=>peer.Name).ToList();
+                string title=Localization.T("BunkerFloorNumber",panel.Level);
+                if(names.Count>0)title+="  · "+string.Join(", ",names);
+                Label(dc,title,new Point(topLeft.X,topLeft.Y-24),ink,15);
+            }
         }
         void DrawDestinationEdge(DrawingContext dc,double width,double height,Func<DrawingPoint,Point> screen,Brush ink) {
             if(State.Target==null||State.Position==null)return;
@@ -1123,7 +1166,12 @@ namespace ScumMiniMap {
         }
         void DrawPeerEdges(DrawingContext dc,double width,double height,Func<DrawingPoint,Point> screen) {
             if(!Compact)return;
-            foreach(var peer in State.Peers)if(peer.Position!=null) { bool heldPeer=!PrivatePositions.Live(peer.Updated,DateTime.UtcNow);if(heldPeer)dc.PushOpacity(.5);DrawEdgeArrow(dc,width,height,screen(MapWindow.ToMap(peer.Position)),MemberInk(peer.Id),peer.Name);if(heldPeer)dc.Pop(); }
+            foreach(var peer in State.Peers)if(peer.Position!=null) {
+                bool heldPeer=!PrivatePositions.Live(peer.Updated,DateTime.UtcNow);if(heldPeer)dc.PushOpacity(.5);
+                string layer=PeerLayerTag(State,State.PeerView(peer));if(layer!=null)dc.PushOpacity(.45);
+                DrawEdgeArrow(dc,width,height,screen(MapWindow.ToMap(peer.Position)),MemberInk(peer.Id),layer==null?peer.Name:peer.Name+" · "+layer);
+                if(layer!=null)dc.Pop();if(heldPeer)dc.Pop();
+            }
             foreach(var marker in State.SharedMarkers.Where(shared=>shared.Id==SharedMapMarker.GpsId))DrawEdgeArrow(dc,width,height,screen(new DrawingPoint((float)marker.X,(float)marker.Y)),OwnerInk(marker.OwnerId),null);
         }
         void DrawEdgeArrow(DrawingContext dc,double width,double height,Point destination,Brush ink,string name) {
@@ -1152,7 +1200,7 @@ namespace ScumMiniMap {
             var candidates=new List<WpfMapLabel>();
             if(state.Bunker!=null)foreach(var label in state.Bunker.Labels) {
                 var tint=label.Colour==null?WpfFieldTheme.Ground:RoomColour(label.Colour);
-                candidates.Add(new WpfMapLabel {Text=label.Text,At=screen(MapWindow.ToMap(new Position {X=label.X,Y=label.Y})),Major=true,Bounded=label.Bounded,SafeWidth=(label.MaxX-label.MinX)/1521618.0*side,SafeHeight=(label.MaxY-label.MinY)/1523618.0*side,Angle=Rotation(state,compact),Ink=label.Bounded?Brushes.Black:label.Kind=="entrance"||label.Kind=="connection"?tint:null,Background=label.Bounded?(label.Kind=="sector"?tint:Brushes.Transparent):null,Source=label});
+                candidates.Add(new WpfMapLabel {Text=label.Target!=null?"→ "+BunkerComposite.Title(label.Target):label.Kind=="medcab"?Localization.Get("BunkerMedicalCabinet"):label.Text,At=screen(MapWindow.ToMap(new Position {X=label.X,Y=label.Y})),Major=true,Bounded=label.Bounded,SafeWidth=(label.MaxX-label.MinX)/1521618.0*side,SafeHeight=(label.MaxY-label.MinY)/1523618.0*side,Angle=Rotation(state,compact),Ink=label.Bounded?Brushes.Black:PointKind(label.Kind)?tint:null,Background=label.Bounded?(label.Kind=="sector"?tint:Brushes.Transparent):null,Source=label});
             }
             foreach(var zone in state.Saved) {
                 if(zone.IsDeathMarker)continue; // Age labels belong to the retained shared/death layer.
@@ -1167,7 +1215,7 @@ namespace ScumMiniMap {
                 candidates.Add(new WpfMapLabel { Text=name,At=at,Major=marker.CategoryId==27||marker.CategoryId==26||marker.CategoryId==80 });
             }
             var result=new List<WpfMapLabel>();var occupied=new List<Rect>();var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach(var item in candidates.Where(c=>c.At.X>=0&&c.At.Y>=0&&c.At.X<=width&&c.At.Y<=height).OrderByDescending(c=>c.Source!=null&&c.Source.Kind=="entrance").ThenByDescending(c=>c.Major).ThenBy(c=>(c.At-new Point(width/2,height/2)).LengthSquared)) {
+            foreach(var item in candidates.Where(c=>c.At.X>=0&&c.At.Y>=0&&c.At.X<=width&&c.At.Y<=height).OrderByDescending(c=>c.Source!=null&&(c.Source.Kind=="entrance"||c.Source.Kind=="medcab")).ThenByDescending(c=>c.Major).ThenBy(c=>(c.At-new Point(width/2,height/2)).LengthSquared)) {
                 if(item.Bounded) {
                     double cosine=Math.Abs(Math.Cos(item.Angle*Math.PI/180)),sine=Math.Abs(Math.Sin(item.Angle*Math.PI/180));
                     for(double font=Math.Min(14,Math.Max(8,state.LabelSize+2));font>=8;font--) {
@@ -1217,6 +1265,8 @@ namespace ScumMiniMap {
             if(labelTexts.Count>=1024)labelTexts.Remove(labelTextOrder.Dequeue());labelTexts.Add(key,result);labelTextOrder.Enqueue(key);return result;
         }
         static readonly Dictionary<string,Brush> roomColours=new Dictionary<string,Brush>();
+        // Bunker labels drawn as a marker with a leader line to their name.
+        static bool PointKind(string kind) { return kind=="entrance"||kind=="connection"||kind=="medcab"; }
         static Brush RoomColour(string colour) {Brush brush;if(!roomColours.TryGetValue(colour,out brush)) {var value=new SolidColorBrush((Color)ColorConverter.ConvertFromString("#"+colour));value.Freeze();roomColours.Add(colour,value);brush=value;}return brush;}
         static readonly Pen placeOutline=PlaceOutline();
         static Pen PlaceOutline(){var pen=new Pen(WpfFieldTheme.ColorBrush("#E51B221D"),2.8){LineJoin=PenLineJoin.Round};pen.Freeze();return pen;}
@@ -1685,6 +1735,7 @@ namespace ScumMiniMap {
                 else if(value is SquadRouteDrawing[])foreach(var route in (SquadRouteDrawing[])value)key.Append(route.Key).Append(route.Name).Append(route.Shared).Append(route.Plan.Revision);
                 else if(value is SharedMapMarker[])foreach(var marker in (SharedMapMarker[])value)key.Append('|').Append(marker.OwnerId).Append('|').Append(marker.Owner).Append('|').Append(marker.Id).Append('|').Append(marker.Name).Append('|').Append(marker.Death).Append('|').Append(marker.X).Append('|').Append(marker.Y);
                 else if(value is MapZone[]) { key.Append(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value));foreach(var death in ((MapZone[])value).Where(zone=>zone.IsDeathMarker))key.Append('|').Append(death.DisplayName); }
+                else if(value is BunkerFloor[])foreach(var floor in (BunkerFloor[])value)key.Append(floor==null?"-":floor.Id).Append(',');
                 else if(value is DrawingPoint[]||value is WpfZoneOption[])key.Append(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value));
                 // These have no value text (ToString is only the type name): compare by identity.
                 else if(value is RoadRoute||value is MapZone||value is BunkerFloor||value is ImageSource)key.Append('#').Append(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value));
@@ -1972,7 +2023,8 @@ namespace ScumMiniMap {
 
                 state.Peers=compact.Peers=(privatePositions==null?new PrivatePositions.Peer[0]:privatePositions.Snapshot()).Concat(relayGroups==null?new PrivatePositions.Peer[0]:relayGroups.Roster(true)).Where(peer=>(PlayerVisibility(peer.Id)&1)!=0).ToArray();
                 // A teammate is drawn as a plane only while moving like one (see PeerFlightFilter).
-                var terrain=engine.WpfTerrainHeights;foreach(var peer in state.Peers)peer.Flying=peerFlight.Flying(peer.Id??peer.Name,peer.Position,peer.Updated,terrain);peerFlight.Forget(DateTime.UtcNow);
+                var terrain=engine.WpfTerrainHeights;foreach(var peer in state.Peers)peer.Flying=peerFlight.Flying(peer.Id??peer.Name,peer.Position,peer.Updated,terrain);
+                state.PeerViews=compact.PeerViews=state.Peers.Select(peer=>engine.WpfPeerBunkerView(peer.Id??peer.Name,peer.Position)).ToArray();peerFlight.Forget(DateTime.UtcNow);
                 // Observe incoming markers even while hidden so toggling visibility cannot renew a legacy death.
                 state.SharedMarkers=compact.SharedMarkers=squad.Receive((privatePositions==null?new SharedMapMarker[0]:privatePositions.SnapshotMarkers()).Concat(relayGroups==null?new SharedMapMarker[0]:relayGroups.Markers())).Where(PlayerMarkerVisible).Concat(squad.Local().Select(m=> { m.Owner=S("PrivateGroupSurvivor");return m; })).ToArray();
             }

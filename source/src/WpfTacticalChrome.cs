@@ -856,8 +856,9 @@ namespace ScumMiniMap {
                 if(views.Length>0) {
                     mapPage.Children.Add(SectionHeader(S("BunkerView")));
                     bunkerViewsControl=new ComboBox { Tag="bunker-view",Margin=new Thickness(0,0,0,6) };
+                    if(views.Count(v=>v.Level>0)>1)bunkerViewsControl.Items.Add(new ComboBoxItem { Content=S("BunkerAllFloors"),Tag=MapWindow.BunkerAllFloorsView });
                     bunkerViewsControl.Items.Add(new ComboBoxItem { Content=S("BunkerFollowFloor"),Tag=null });
-                    foreach(var view in views)bunkerViewsControl.Items.Add(new ComboBoxItem { Content=view.DisplayName??view.Id,Tag=view.Id });
+                    foreach(var view in views.OrderBy(v=>v.Level>0?v.Level:v.Rank))bunkerViewsControl.Items.Add(new ComboBoxItem { Content=view.Level>0?Localization.T("BunkerFloorNumber",view.Level)+(view.DisplayName==null?"":" · "+view.DisplayName):view.DisplayName??view.Id,Tag=view.Id });
                     bunkerViewsControl.SelectedItem=bunkerViewsControl.Items.Cast<ComboBoxItem>().FirstOrDefault(i=>(string)i.Tag==engine.WpfBunkerViewSelection);
                     System.Windows.Automation.AutomationProperties.SetName(bunkerViewsControl,S("BunkerView"));
                     bunkerViewsControl.SelectionChanged+=(s,e)=> { if(rebuilding)return;var selected=bunkerViewsControl.SelectedItem as ComboBoxItem;if(selected==null)return;engine.WpfSelectBunkerView((string)selected.Tag);RefreshInteraction(); };mapPage.Children.Add(bunkerViewsControl);

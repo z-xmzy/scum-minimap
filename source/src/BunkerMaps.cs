@@ -10,6 +10,12 @@ namespace ScumMiniMap {
     // Immutable after loading. Coordinates and surface heights are game-world centimetres.
     internal sealed class BunkerFloor {
         internal string DisplayName;
+        // Set only on the all-floors view: every floor of one bunker laid out side by side.
+        internal BunkerPanel[] Panels;
+        // Display floors only: 1 = the bunker's highest floor, counting down; 0 when unknown.
+        internal int Level;
+        // A stair landing between floors: no rooms and little floor. Not numbered as a floor.
+        internal bool Stairwell;
         internal BunkerLabel[] Labels=new BunkerLabel[0];
         internal string Id,BunkerId,Kind,ImagePath;
         internal int Rank,Count,Width,Height;
@@ -19,6 +25,7 @@ namespace ScumMiniMap {
         internal float[] Tiles;
         internal float[] SurfaceTriangles=new float[0];
         internal byte[] ImageHash;
+        internal float CellHeight(int row,int col) { return row<0||col<0||row>=Height||col>=Width?float.NaN:HeightAt(row,col); }
         float HeightAt(int row,int col) {
             if(Heights!=null)return Heights[row*Width+col];
             int offset=TileOffsets[(row/8)*((Width+7)/8)+col/8];
@@ -52,7 +59,12 @@ namespace ScumMiniMap {
             return best;
         }
     }
-    internal sealed class BunkerLabel { internal double X,Y,MinX,MinY,MaxX,MaxY;internal string Text,Colour,Kind;internal bool Bounded; }
+    // One floor inside the all-floors view. Offsets are world centimetres added to the floor's
+    // real coordinates; Level counts floors from the top (1 = highest).
+    internal sealed class BunkerPanel { internal BunkerFloor View;internal double OffsetX,OffsetY;internal int Level; }
+    internal sealed class BunkerLabel { internal double X,Y,MinX,MinY,MaxX,MaxY;internal string Text,Colour,Kind;internal bool Bounded;
+        // A connection's destination floor: its label then names that floor ("→ Level B2").
+        internal BunkerFloor Target; }
     internal sealed class BunkerAtlas {
         internal BunkerFloor[] Floors;
         internal BunkerFloor[] Views=new BunkerFloor[0];
@@ -72,12 +84,20 @@ namespace ScumMiniMap {
             if(defaultViews.TryGetValue(floor.Id,out best))return best;
             return candidates.OrderBy(v=>Math.Abs(v.SurfaceZ-(z-77))).First();
         }
+        internal static bool SingleFloor(string kind) { return kind=="research"||kind=="naval"||kind=="airbase"; }
         internal static bool Finite(double value) { return !double.IsNaN(value)&&!double.IsInfinity(value); }
         static string Text(BinaryReader r) {
             int count=r.ReadInt32();if(count<1||count>1024)throw new InvalidDataException("Invalid bunker text length.");
             byte[] bytes=r.ReadBytes(count);if(bytes.Length!=count)throw new EndOfStreamException();return new UTF8Encoding(false,true).GetString(bytes);
         }
         internal static BunkerAtlas Load(string folder) {
+            // Secret bunkers are a single passage: no map is drawn for them, the surface map stays.
+            var atlas=LoadAll(folder);
+            atlas.Floors=atlas.Floors.Where(f=>f.Kind!="secret").ToArray();atlas.Views=atlas.Views.Where(v=>v.Kind!="secret").ToArray();
+            if(atlas.Floors.Length==0)throw new InvalidDataException("No bunker floors.");
+            return atlas;
+        }
+        static BunkerAtlas LoadAll(string folder) {
             var atlas=Read(folder,"atlas.bin");
             if(!File.Exists(Path.Combine(folder,"views.bin")))return atlas;
             var views=Read(folder,"views.bin");if(views.GameBuild!=atlas.GameBuild)throw new InvalidDataException("Bunker display build differs.");atlas.Views=views.Floors;
@@ -95,7 +115,7 @@ namespace ScumMiniMap {
                     if(!labels.TryGetValue(parts[0],out target))throw new InvalidDataException("Unknown bounded label view.");
                     for(int i=0;i<columns.Length;i++)if(!double.TryParse(parts[columns[i]],NumberStyles.Float,CultureInfo.InvariantCulture,out values[i])||!Finite(values[i]))throw new InvalidDataException("Invalid label bounds.");
                     uint colour;if(parts[8].Length!=6||!uint.TryParse(parts[8],NumberStyles.HexNumber,CultureInfo.InvariantCulture,out colour)||values[2]>=values[4]||values[3]>=values[5]||values[0]<values[2]||values[0]>values[4]||values[1]<values[3]||values[1]>values[5])throw new InvalidDataException("Invalid label rectangle.");
-                    target.Add(new BunkerLabel {X=values[0],Y=values[1],Text=parts[3],MinX=values[2],MinY=values[3],MaxX=values[4],MaxY=values[5],Colour=parts[8],Kind=parts[9],Bounded=true});
+                    target.Add(new BunkerLabel {X=values[0],Y=values[1],Text=parts[3],MinX=values[2],MinY=values[3],MaxX=values[4],MaxY=values[5],Colour=parts[8],Kind=parts[9],Bounded=parts[9]!="medcab"});
                 }
                 foreach(var view in atlas.Views)view.Labels=labels[view.Id].ToArray();
             }
@@ -107,6 +127,24 @@ namespace ScumMiniMap {
             foreach(var view in atlas.Views)view.Labels=labels[view.Id].ToArray();
             var raw=atlas.Floors.ToDictionary(f=>f.Id,StringComparer.Ordinal);
             foreach(var parts in Rows(folder,"mapping.tsv",2)) {BunkerFloor view,floor;if(!byId.TryGetValue(parts[1],out view)||!raw.TryGetValue(parts[0],out floor)||view.BunkerId!=floor.BunkerId)throw new InvalidDataException("Invalid bunker view mapping.");atlas.defaultViews.Add(parts[0],view);}
+            foreach(var bunker in atlas.Views.GroupBy(v=>v.BunkerId)) {
+                // Research facilities, the naval base and the airbase are one floor. Their other
+                // height layers are entrance tunnels, room roofs and decks, not floors, so they
+                // are neither numbered nor laid out as floors.
+                if(SingleFloor(bunker.First().Kind)) {
+                    // Their "connections" lead to those layers; on one floor they only add clutter.
+                    foreach(var view in bunker)view.Labels=view.Labels.Where(l=>l.Kind!="connection").ToArray();
+                    continue;
+                }
+                // A layer without rooms and under a quarter of the largest floor is a stairwell.
+                var cells=bunker.ToDictionary(v=>v,v=>v.Tiles.Count(t=>!float.IsNaN(t)));int largest=cells.Values.Max();
+                foreach(var view in bunker)view.Stairwell=bunker.Count()>1&&!view.Labels.Any(l=>l.Kind=="room")&&cells[view]*4<largest;
+                foreach(var view in bunker)foreach(var label in view.Labels.Where(l=>l.Kind=="connection")) {
+                    int arrow=label.Text.IndexOf('→');if(arrow<0)continue;string name=label.Text.Substring(arrow+1).Trim();
+                    label.Target=bunker.FirstOrDefault(v=>v.DisplayName==name);
+                }
+                int level=0;foreach(var view in bunker.Where(v=>!v.Stairwell).OrderByDescending(v=>v.SurfaceZ).ThenBy(v=>v.Rank))view.Level=++level;
+            }
             return atlas;
         }
         static IEnumerable<string[]> Rows(string folder,string name,int columns) {

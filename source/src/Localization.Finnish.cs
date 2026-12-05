@@ -611,6 +611,12 @@ SecTrackingZoom|Seuranta ja lähennys
 SecBunkerMap|Bunkkerikartta
 BunkerMiniZoom|Minikartan zoomaus bunkkereissa
 BunkerMiniZoomHelp|Erillinen tavallisesta minikartan zoomauksesta. Arvolla 1 minikartta näyttää noin 30 m; pienemmät arvot näyttävät enemmän bunkkeria, suuremmat lähentävät. Zoomausnäppäimet bunkkerissa muuttavat myös tätä arvoa.
+BunkerPeerSurface|Maan pinnalla
+BunkerPeerUnderground|Maan alla
+BunkerAllFloors|Kaikki kerrokset
+BunkerFloorNumber|Kellarikerros {0}
+BunkerStairwell|Porraskäytävä
+BunkerMedicalCabinet|Ruiskukaappi
 SecondsAgo|{0} s sitten
 SectorCentre| / Sektorin keskipiste
 SelectAll|Valitse kaikki

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.8.3] - 2026-12-06
+
+- 地堡大地图默认把所有楼层并排显示在同一张图上，每层标「地下1层、地下2层…」（从上往下数），你所在那层橙色框出，层名后写着在这层的队友；右边下拉框可以切回只看一层。The bunker full map now shows every floor side by side, numbered from the top, with your floor outlined and the teammates on each floor listed; the floor list can still show one floor.
+- 队友按楼层显示：不在你这层的队友变淡，并标「↑/↓ 地下N层」或「地面」；在地面地图上，地下的队友标「地下」。Teammates on another floor are faded and tagged with their floor (or Surface); on the surface map, teammates underground are tagged.
+- 坡道和回弯按高度上色：比这一层主平面低的地方是蓝色，越低越深；高的地方是橙色。Ramps and lower or higher parts of a floor are tinted by height: blue going down, amber going up.
+- 地堡图重新整理：夹在两层中间、只跟一层相连的部分（如 C1 正门入口）归到相连的那层；没有房间的小块楼梯间不再单独算一层；研究所、海军基地、空军基地按一层显示；去掉秘密地堡的地图（进去后显示地面地图）；楼层衔接标记写「→ 地下N层」。Bunker floors were regrouped: pieces that only join one floor move to it, roomless stair landings are no longer floors, research facilities and the naval and air bases are one floor, secret bunkers have no map, and connections name the floor they lead to.
+- 医疗室识别修正（有病床的房间不再被当成办公室）；标出针柜（可撬锁医疗柜）的位置；去掉武器柜文字标记。Rooms with hospital beds are now Medical rather than Office; syringe cabinets are marked; weapon-locker text labels were removed.
+
 ## [2.8.2] - 2026-12-05
 
 - 小队：队长可以在队员卡片上「踢出小队」，被踢的人马上退出并看到提示，再用小队码加入也会被自动踢出（需要队长在线）。Squad leaders can kick a member; the kicked player leaves at once and is kicked again if they rejoin with the code while the leader is online.
