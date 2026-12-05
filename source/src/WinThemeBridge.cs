@@ -404,17 +404,34 @@ namespace ScumMiniMap {
         internal static DialogResult Show(IWin32Window owner,string text,string caption,MessageBoxButtons buttons,MessageBoxIcon icon) { return Show(owner,text,caption,buttons,icon,MessageBoxDefaultButton.Button1); }
         internal static DialogResult Show(IWin32Window owner,string text,string caption,MessageBoxButtons buttons,MessageBoxIcon icon,MessageBoxDefaultButton defaultButton) {
             try {
-                using(var dialog=Build(text,caption,buttons,icon,defaultButton)) {
-                    var parent=owner as Control;
-                    if(parent!=null&&(parent.IsDisposed||!parent.IsHandleCreated||!parent.Visible))owner=null;
-                    dialog.StartPosition=owner==null?FormStartPosition.CenterScreen:FormStartPosition.CenterParent;
-                    return owner==null?dialog.ShowDialog():dialog.ShowDialog(owner);
+                using(var dialog=Build(text,caption,Results(buttons),null,icon,(int)defaultButton/256,null,null)) {
+                    return ShowDialog(dialog,ref owner);
                 }
             } catch(Exception error) {
                 // Never lose the message: fall back to the system box if the themed one cannot be shown.
                 Program.LogException("ThemedMessage",error);
                 return MessageBox.Show(owner,text,caption,buttons,icon,defaultButton);
             }
+        }
+        internal static DialogResult Show(IWin32Window owner,string text,string caption,MessageBoxIcon icon,DialogResult[] results,string[] labels,DialogResult dismissResult) {
+            if(results==null||labels==null||results.Length!=labels.Length||results.Length<1||results.Length>4)
+                throw new ArgumentException("Supply one to four results and a label for each result.");
+            try {
+                DialogResult selected=dismissResult;
+                using(var dialog=Build(text,caption,results,labels,icon,0,dismissResult,r=>selected=r)) {
+                    DialogResult result=ShowDialog(dialog,ref owner);
+                    return result==DialogResult.Cancel||result==DialogResult.None?selected:result;
+                }
+            } catch(Exception error) {
+                Program.LogException("ThemedMessage",error);
+                return MessageBox.Show(owner,text,caption,MessageBoxButtons.YesNo,icon)==DialogResult.Yes?results[0]:dismissResult;
+            }
+        }
+        static DialogResult ShowDialog(Form dialog,ref IWin32Window owner) {
+            var parent=owner as Control;
+            if(parent!=null&&(parent.IsDisposed||!parent.IsHandleCreated||!parent.Visible))owner=null;
+            dialog.StartPosition=owner==null?FormStartPosition.CenterScreen:FormStartPosition.CenterParent;
+            return owner==null?dialog.ShowDialog():dialog.ShowDialog(owner);
         }
         static string Label(DialogResult result) {
             switch(result) {
@@ -437,7 +454,7 @@ namespace ScumMiniMap {
                 default:return new[]{DialogResult.OK};
             }
         }
-        static Form Build(string text,string caption,MessageBoxButtons buttons,MessageBoxIcon icon,MessageBoxDefaultButton defaultButton) {
+        static Form Build(string text,string caption,DialogResult[] results,string[] labels,MessageBoxIcon icon,int defaultIndex,DialogResult? dismissResult,Action<DialogResult> select) {
             var form=new Form { Text=caption??"SCUM MiniMap",FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,TopMost=true,
                 BackColor=WinTheme.Ground,ForeColor=WinTheme.Ink,Font=WinTheme.Body(10f),AutoScaleMode=AutoScaleMode.Dpi,KeyPreview=true };
             WinTheme.Caption(form);
@@ -462,16 +479,28 @@ namespace ScumMiniMap {
             int footerTop=Math.Max(56+textHeight+20,88);
             var footer=new Panel { Location=new Point(0,footerTop),Size=new Size(left+width+24,64),BackColor=WinTheme.Panel };
             footer.Paint+=(s,e)=> { using(var line=new Pen(WinTheme.Line))e.Graphics.DrawLine(line,0,0,footer.Width,0); };
-            var results=Results(buttons);int x=footer.Width-24;Button accept=null,cancel=null;
+            int x=footer.Width-24;Button accept=null,cancel=null;
             for(int i=results.Length-1;i>=0;i--) {
-                var result=results[i];var button=new Button { Text=Label(result),DialogResult=result,Height=34,Font=WinTheme.Body(9.5f,FontStyle.Bold) };
+                var result=results[i];var button=new Button { Text=labels==null?Label(result):labels[i],DialogResult=result,Height=34,Font=WinTheme.Body(9.5f,FontStyle.Bold) };
+                if(select!=null&&(result==DialogResult.Cancel||result==DialogResult.None)) {
+                    // Close even for None and distinguish an explicit choice from the close box.
+                    button.DialogResult=DialogResult.Cancel;
+                    button.Click+=(s,e)=>select(result);
+                }
                 button.Width=Math.Max(96,TextRenderer.MeasureText(WinTheme.Upper(button.Text),button.Font).Width+36);x-=button.Width;button.Location=new Point(x,15);x-=8;
                 if(i==0)WinTheme.Primary(button);else WinTheme.Secondary(button);
                 footer.Controls.Add(button);
-                if(i==(int)defaultButton/256)accept=button;
-                if(result==DialogResult.Cancel||result==DialogResult.No||results.Length==1)cancel=button;
+                if(i==defaultIndex)accept=button;
+                if(dismissResult.HasValue?result==dismissResult.Value:(result==DialogResult.Cancel||result==DialogResult.No||results.Length==1))cancel=button;
+            }
+            if(labels!=null&&x+8<24) {
+                int extra=24-(x+8);footer.Width+=extra;
+                foreach(Control button in footer.Controls)button.Left+=extra;
             }
             form.AcceptButton=accept??(Button)footer.Controls[footer.Controls.Count-1];form.CancelButton=cancel;
+            if(dismissResult.HasValue&&cancel==null)form.KeyDown+=(s,e)=> {
+                if(e.KeyData==Keys.Escape) { e.SuppressKeyPress=true;form.Close(); }
+            };
             form.Controls.Add(footer);form.ClientSize=new Size(footer.Width,footerTop+footer.Height);
             form.Shown+=(s,e)=> { var focus=form.AcceptButton as Button;if(focus!=null)focus.Focus(); };
             return form;

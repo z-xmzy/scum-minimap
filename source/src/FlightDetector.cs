@@ -352,4 +352,75 @@ namespace ScumMiniMap
             return p != null && (p.Yaw > 180 || p.Yaw <= -180);
         }
     }
+
+    // Decides whether to draw a teammate as a plane. The flag itself is the yaw
+    // shift from FlightShare, but older versions send the game's raw yaw, and the
+    // game can report it outside (-180,180] while the player stands still (a
+    // teammate on 2.7.x in a base showed as a plane). So the flag only counts while
+    // the teammate is actually moving like an aircraft: fast between updates and
+    // high above the ground.
+    internal sealed class PeerFlightFilter
+    {
+        internal const double FastMps = 12;          // a plane in the air never flies slower
+        internal const double ImplausibleMps = 150;  // faster than any aircraft: a teleport
+        internal const double FastHoldSeconds = 8;   // keep the plane through slow updates
+        internal const double MinHeightM = 15;       // a car on the road is about 1 m up
+        internal const double ForgetSeconds = 300;
+
+        private sealed class Track
+        {
+            internal double X, Y;
+            internal DateTime Seen, LastFast = DateTime.MinValue;
+            internal bool High;
+        }
+
+        private readonly System.Collections.Generic.Dictionary<string, Track> tracks =
+            new System.Collections.Generic.Dictionary<string, Track>(StringComparer.Ordinal);
+
+        internal bool Flying(string id, Position p, DateTime updatedUtc, TerrainHeightField terrain)
+        {
+            if (id == null || p == null)
+                return false;
+            Track track;
+            if (!tracks.TryGetValue(id, out track))
+            {
+                track = new Track { X = p.X, Y = p.Y, Seen = updatedUtc, High = IsHigh(p, terrain) };
+                tracks[id] = track;
+            }
+            // Measure over at least 0.2 s so frequent updates still add up to a distance.
+            else if ((updatedUtc - track.Seen).TotalSeconds >= 0.2)
+            {
+                double dt = (updatedUtc - track.Seen).TotalSeconds;
+                double dx = p.X - track.X, dy = p.Y - track.Y;
+                double speed = Math.Sqrt(dx * dx + dy * dy) / 100.0 / dt;
+                if (dt <= 10 && speed >= FastMps && speed < ImplausibleMps)
+                    track.LastFast = updatedUtc;
+                else if (speed >= ImplausibleMps)
+                    track.LastFast = DateTime.MinValue;
+                track.X = p.X;
+                track.Y = p.Y;
+                track.Seen = updatedUtc;
+                track.High = IsHigh(p, terrain);
+            }
+            return FlightShare.IsFlying(p) && track.High &&
+                (updatedUtc - track.LastFast).TotalSeconds <= FastHoldSeconds;
+        }
+
+        // Without terrain data the height test is skipped (speed still applies).
+        private static bool IsHigh(Position p, TerrainHeightField terrain)
+        {
+            double height = FlightDetector.HeightAboveGround(p, terrain);
+            return double.IsNaN(height) || height >= MinHeightM;
+        }
+
+        internal void Forget(DateTime nowUtc)
+        {
+            var stale = new System.Collections.Generic.List<string>();
+            foreach (var pair in tracks)
+                if ((nowUtc - pair.Value.Seen).TotalSeconds > ForgetSeconds)
+                    stale.Add(pair.Key);
+            foreach (string key in stale)
+                tracks.Remove(key);
+        }
+    }
 }

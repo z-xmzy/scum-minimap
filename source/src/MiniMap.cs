@@ -1386,26 +1386,6 @@ namespace ScumMiniMap {
 
 
 
-                if(!Program.IsTestBuild && !diagnosticMode && string.IsNullOrEmpty(Program.LocalUpdateSource)) {
-
-
-
-                    Task.Delay(3500).ContinueWith(t => {
-
-
-
-                        try { BeginInvoke(new Action(() => CheckForUpdates(false))); } catch {}
-
-
-
-                    });
-
-
-
-                }
-
-
-
             };
 
 
@@ -1754,7 +1734,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.8.1";
+        public const string VersionString = "2.8.2";
 
 
 
@@ -1764,7 +1744,11 @@ namespace ScumMiniMap {
 
         bool updateCheckRunning;
         readonly UpdateCheckSchedule updateCheckSchedule=new UpdateCheckSchedule(DateTime.UtcNow);
+        readonly UpdatePromptGate updatePrompt=new UpdatePromptGate();
         string notifiedUpdateVersion;
+        bool UpdatePromptUiBusy {
+            get { return panelOpening||adminCommandBusy||relativeTeleportBusy||copyInProgress||Native.CopyInProgress||chat.Paused||inventoryInputLocked; }
+        }
 
 
 
@@ -2050,6 +2034,8 @@ namespace ScumMiniMap {
 
                 bool updateAvailable = release.Version > CurrentVersion;
                 if(updateAvailable) {
+                    bool skipped=!userInitiated&&release.VersionText==updatePrompt.Skipped;
+                    if(skipped)return;
 
 
 
@@ -2059,6 +2045,7 @@ namespace ScumMiniMap {
                             notifiedUpdateVersion=release.VersionText;
                             tray.ShowBalloonTip(5000,Localization.Get("UpdateAvailableDialogTitle"),note,ToolTipIcon.Info);
                         }
+                        updatePrompt.Offer(release.VersionText);
                         return;
                     }
                     notifiedUpdateVersion=release.VersionText;
@@ -2076,11 +2063,19 @@ namespace ScumMiniMap {
                         if(closing || IsDisposed) return;
                     }
                     string downloadSummary=filePlan!=null?"v"+release.VersionText+" ("+filePlan.Summary+")":release.Filename;
-                    if(RunUiModal(() => ThemedMessage.Show(UiDialogOwner, Localization.T("UpdateAvailableDialogMsg", VersionString, release.VersionText, downloadSummary),
-
-
-
-                        Localization.Get("UpdateAvailableDialogTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information)) != DialogResult.Yes) return;
+                    if(!userInitiated&&(UpdatePromptUiBusy||Native.GameFocused())) {
+                        updatePrompt.Offer(release.VersionText);return;
+                    }
+                    updatePrompt.Clear(release.VersionText);
+                    DialogResult choice=RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,Localization.T("UpdateAvailableDialogMsg",VersionString,release.VersionText,downloadSummary),
+                        Localization.Get("UpdateAvailableDialogTitle"),MessageBoxIcon.Information,new[]{DialogResult.Yes,DialogResult.No,DialogResult.Ignore},
+                        new[]{Localization.Get("UpdateNow"),Localization.Get("UpdateRemindLater"),Localization.Get("UpdateSkipVersion")},DialogResult.No));
+                    if(choice==DialogResult.Ignore) {
+                        updatePrompt.Skipped=release.VersionText;updatePrompt.Declined(release.VersionText);SaveSettings();return;
+                    }
+                    if(choice!=DialogResult.Yes) {
+                        updatePrompt.Declined(release.VersionText);return;
+                    }
 
 
 
@@ -6050,6 +6045,11 @@ namespace ScumMiniMap {
                 && updateCheckSchedule.TryBegin(now,!updateCheckRunning && !adminCommandBusy && !relativeTeleportBusy
                     && !copyInProgress && !Native.CopyInProgress && !chat.Paused && !inventoryInputLocked))
                 CheckForUpdates(false,true);
+            if(!Program.IsTestBuild&&string.IsNullOrEmpty(Program.LocalUpdateSource)&&updatePrompt.Pending!=null) {
+                bool updateBusy=updateCheckRunning||UpdatePromptUiBusy;
+                string ready=updatePrompt.TakeReady(Native.GameFocused(),updateBusy);
+                if(ready!=null)CheckForUpdates(false);
+            }
             // Menus, dialogs, Alt-Tab and injected copy input can make a low-level hook
             // miss a matching key-up. Reconcile the hook's transition view with Windows'
             // physical state before it can block sampling or a shortcut.

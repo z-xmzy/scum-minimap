@@ -637,6 +637,9 @@ SidebarZoneEditor|Alueiden luontiopas…
 SmartLabelLod|Piilota tarkat nimikkeet loitonnettaessa
 StatusSummary|Automaattiset pyynnöt: {0} | Vastaukset: {1}
 TrayCheckUpdates|Tarkista päivitykset…
+UpdateNow|Päivitä nyt
+UpdateRemindLater|Muistuta ensi kerralla
+UpdateSkipVersion|Ohita tämä versio
 TrayExit|Lopeta
 TrayShowHide|Näytä / piilota kartta
 UpdateAvailableDialogMsg|SCUM MiniMapista on saatavilla uudempi versio.\n\nNykyinen versio: v{0}\nUusin GitHubissa: v{1}\nLataus: {2}\n\nLadataanko päivitys nyt?

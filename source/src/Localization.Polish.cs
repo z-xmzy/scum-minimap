@@ -635,6 +635,9 @@ SidebarZoneEditor|Kreator stref…
 SmartLabelLod|Ukryj szczegółowe etykiety po oddaleniu
 StatusSummary|Automatyczne żądania: {0} | Odpowiedzi: {1}
 TrayCheckUpdates|Sprawdź aktualizacje…
+UpdateNow|Aktualizuj teraz
+UpdateRemindLater|Przypomnij następnym razem
+UpdateSkipVersion|Pomiń tę wersję
 TrayExit|Zakończ
 TrayShowHide|Pokaż / ukryj mapę
 UpdateAvailableDialogMsg|Dostępna jest nowsza wersja SCUM MiniMap.\n\nBieżąca wersja: v{0}\nNajnowsza na GitHub: v{1}\nPobieranie: {2}\n\nPobrać aktualizację teraz?

@@ -1070,7 +1070,7 @@ namespace ScumMiniMap {
                 var p=point(MapWindow.ToMap(peer.Position));if(!VisibleMarker(p,w,h,rotation))continue;var ink=MemberInk(peer.Id);
                 // A teammate whose location is not being refreshed stays at the last known spot, faded.
                 bool heldPeer=!PrivatePositions.Live(peer.Updated,DateTime.UtcNow);if(heldPeer)dc.PushOpacity(.5);
-                DrawPlayer(dc,p,peer.Position.Yaw,ink,State.Heading,FlightShare.IsFlying(peer.Position));
+                DrawPlayer(dc,p,peer.Position.Yaw,ink,State.Heading,peer.Flying);
                 Label(dc,peer.Name,p+new Vector(11,-18),ink,12);if(heldPeer)dc.Pop();
             }
             }
@@ -1411,6 +1411,7 @@ namespace ScumMiniMap {
     }
 
     internal sealed partial class WpfFieldConsoleRuntime:IDisposable {
+        readonly PeerFlightFilter peerFlight=new PeerFlightFilter();
         internal static WpfFieldConsoleRuntime Active;
         void PostUi(Action apply) {
             if(disposed||application.Dispatcher.HasShutdownStarted)return;
@@ -1679,7 +1680,7 @@ namespace ScumMiniMap {
                 if(value==null) { key.Append("null|");continue; }
                 if(value is Position) { var p=(Position)value;key.Append(p.X).Append(',').Append(p.Y).Append(',').Append(p.Yaw); }
                 else if(value is ScumMapStore)key.Append(((ScumMapStore)value).GetFilterHashKey());
-                else if(value is PrivatePositions.Peer[])foreach(var peer in (PrivatePositions.Peer[])value)key.Append(peer.Id).Append('|').Append(peer.Name).Append(peer.Position.X).Append(peer.Position.Y).Append(peer.Position.Yaw).Append(PrivatePositions.Live(peer.Updated,DateTime.UtcNow));
+                else if(value is PrivatePositions.Peer[])foreach(var peer in (PrivatePositions.Peer[])value)key.Append(peer.Id).Append('|').Append(peer.Name).Append(peer.Position.X).Append(peer.Position.Y).Append(peer.Position.Yaw).Append(peer.Flying).Append(PrivatePositions.Live(peer.Updated,DateTime.UtcNow));
                 else if(value is SquadRoutePlan)key.Append(((SquadRoutePlan)value).Revision);
                 else if(value is SquadRouteDrawing[])foreach(var route in (SquadRouteDrawing[])value)key.Append(route.Key).Append(route.Name).Append(route.Shared).Append(route.Plan.Revision);
                 else if(value is SharedMapMarker[])foreach(var marker in (SharedMapMarker[])value)key.Append('|').Append(marker.OwnerId).Append('|').Append(marker.Owner).Append('|').Append(marker.Id).Append('|').Append(marker.Name).Append('|').Append(marker.Death).Append('|').Append(marker.X).Append('|').Append(marker.Y);
@@ -1970,6 +1971,8 @@ namespace ScumMiniMap {
             if(sharingSessions.Length>0) {
 
                 state.Peers=compact.Peers=(privatePositions==null?new PrivatePositions.Peer[0]:privatePositions.Snapshot()).Concat(relayGroups==null?new PrivatePositions.Peer[0]:relayGroups.Roster(true)).Where(peer=>(PlayerVisibility(peer.Id)&1)!=0).ToArray();
+                // A teammate is drawn as a plane only while moving like one (see PeerFlightFilter).
+                var terrain=engine.WpfTerrainHeights;foreach(var peer in state.Peers)peer.Flying=peerFlight.Flying(peer.Id??peer.Name,peer.Position,peer.Updated,terrain);peerFlight.Forget(DateTime.UtcNow);
                 // Observe incoming markers even while hidden so toggling visibility cannot renew a legacy death.
                 state.SharedMarkers=compact.SharedMarkers=squad.Receive((privatePositions==null?new SharedMapMarker[0]:privatePositions.SnapshotMarkers()).Concat(relayGroups==null?new SharedMapMarker[0]:relayGroups.Markers())).Where(PlayerMarkerVisible).Concat(squad.Local().Select(m=> { m.Owner=S("PrivateGroupSurvivor");return m; })).ToArray();
             }

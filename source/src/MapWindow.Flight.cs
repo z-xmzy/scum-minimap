@@ -11,6 +11,7 @@ namespace ScumMiniMap {
         TerrainHeightField terrainHeights;
         bool terrainHeightsTried;
         internal bool Flying { get { return flight.Flying; } }
+        internal TerrainHeightField WpfTerrainHeights { get { return TerrainHeights; } }
         TerrainHeightField TerrainHeights {
             get {
                 if(!terrainHeightsTried) {

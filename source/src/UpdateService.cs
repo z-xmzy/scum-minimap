@@ -13,9 +13,33 @@ using System.Security.Principal;
 using System.Security.AccessControl;
 
 namespace ScumMiniMap {
+    internal sealed class UpdatePromptGate {
+        readonly System.Collections.Generic.HashSet<string> declined=new System.Collections.Generic.HashSet<string>();
+        internal string Pending { get; private set; }
+        string skipped;
+        internal string Skipped {
+            get { return skipped; }
+            set { skipped=value;Clear(value); }
+        }
+
+        internal bool Offer(string version) {
+            if(string.IsNullOrEmpty(version)||version==Skipped||declined.Contains(version))return false;
+            Version pending,offered;
+            if(Version.TryParse(Pending,out pending)&&Version.TryParse(version,out offered)&&offered<pending)return false;
+            Pending=version;return true;
+        }
+        internal string TakeReady(bool gameFocused,bool busy) {
+            if(gameFocused||busy)return null;
+            string ready=Pending;Pending=null;return ready;
+        }
+        internal void Declined(string version) { declined.Add(version);Clear(version); }
+        internal void Clear(string version) { if(Pending==version)Pending=null; }
+    }
+
     internal sealed class UpdateCheckSchedule {
+        internal static readonly TimeSpan StartupDelay=TimeSpan.FromSeconds(10);
         DateTime nextCheckUtc;
-        internal UpdateCheckSchedule(DateTime now) { RecordCheck(now); }
+        internal UpdateCheckSchedule(DateTime now) { nextCheckUtc=now.Add(StartupDelay); }
         internal void RecordCheck(DateTime now) { nextCheckUtc=now.AddHours(1); }
         internal bool TryBegin(DateTime now,bool allowed) {
             if(!allowed || now<nextCheckUtc)return false;

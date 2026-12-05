@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.8.2] - 2026-12-05
+
+- 小队：队长可以在队员卡片上「踢出小队」，被踢的人马上退出并看到提示，再用小队码加入也会被自动踢出（需要队长在线）。Squad leaders can kick a member; the kicked player leaves at once and is kicked again if they rejoin with the code while the leader is online.
+- 修复队长改队员名字和颜色不生效：改名不再断线重连，改颜色只重连一次并更快恢复；队长这边立刻显示新名字和颜色（对方生效前标注「等待对方生效」）；重连后不再出现重复的成员。Fixed leader edits of a member's name and colour: renaming no longer reconnects, recolouring reconnects once and recovers faster, the leader sees the change at once, and reconnecting no longer leaves a duplicate member.
+- 死亡标点：自己的 30 分钟后自动消失，最多保留 5 个（第 6 个出现时最早的消失）；队友的 10 分钟后从你的地图上消失，每人最多 5 个。移除死亡标点不再清掉单独的定位钉。Death markers: your own disappear after 30 minutes and at most 5 are kept; teammates' disappear from your map after 10 minutes. Removing a death marker keeps your separate pin.
+- 地堡内小地图的缩放和普通小地图分开保存，进地堡不再重置；设置里新增「地堡地图」分组，首次使用指南的「追踪与缩放」页也能调地堡缩放；指南第一页去掉「解压 ZIP」和「Copy Location 测试」两项。The in-bunker minimap zoom is now its own saved setting with a new Bunker map settings page; the first-run guide drops two checklist items and adds the bunker zoom.
+- 队友误显示成小飞机（比如站在自建房二楼）已修复：只有队友真的在高速移动且离地足够高时才画飞机。Teammates are no longer drawn as a plane while standing on a building; they must actually be moving fast and high.
+- 新版本提醒：启动约 10 秒后自动检查，发现新版本时在你不在游戏里的时候弹出提示，可选「立即更新 / 下次提醒 / 此版本不再提醒」。Update reminder: checked about 10 s after start and shown when the game is not in the foreground, with Update now / Remind me later / Skip this version.
+
 ## [2.8.1] - 2026-12-04
 
 - 国内更新源：检查更新和下载先走腾讯云 COS（北京），连不上或文件不对再自动退回 GitHub，增量更新照常只下载变化的文件。连不上 GitHub 的玩家也能自动更新了。Updates now come from a Tencent Cloud COS mirror in Beijing first and fall back to GitHub automatically; incremental updates still download only changed files.

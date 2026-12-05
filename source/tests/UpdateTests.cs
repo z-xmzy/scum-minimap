@@ -112,15 +112,49 @@ static class UpdateTests {
     static void CheckSchedule() {
         DateTime start=new DateTime(2026,10,9,12,0,0,DateTimeKind.Utc);
         var schedule=new UpdateCheckSchedule(start);
-        Check(!schedule.TryBegin(start.AddMinutes(59),true),"Periodic update does not run before its hourly interval");
-        Check(!schedule.TryBegin(start.AddHours(1),false),"Busy UI defers a due update check");
-        Check(schedule.TryBegin(start.AddHours(1).AddMinutes(1),true),"A deferred update runs when the UI becomes available");
-        Check(!schedule.TryBegin(start.AddHours(1).AddMinutes(1),true),"Repeated timer ticks cannot duplicate an update check");
+        DateTime startup=start.AddSeconds(10);
+        Check(!schedule.TryBegin(startup.AddTicks(-1),true),"Startup update waits ten seconds");
+        Check(schedule.TryBegin(startup,true),"Startup update is due at ten seconds");
+        DateTime hourly=startup.AddHours(1);
+        Check(!schedule.TryBegin(hourly.AddTicks(-1),true),"Periodic update waits a full hour after startup check");
+        Check(!schedule.TryBegin(hourly,false),"Busy UI defers a due update check");
+        Check(schedule.TryBegin(hourly.AddMinutes(1),true),"A deferred update runs when the UI becomes available");
+        Check(!schedule.TryBegin(hourly.AddMinutes(1),true),"Repeated timer ticks cannot duplicate an update check");
         Check(schedule.TryBegin(start.AddHours(5),true),"Resuming after a long pause performs one overdue check");
         Check(!schedule.TryBegin(start.AddHours(5),true),"Resume does not replay missed update intervals");
         schedule.RecordCheck(start.AddHours(5).AddMinutes(20));
         Check(!schedule.TryBegin(start.AddHours(6),true),"A manual or startup check postpones the next periodic check");
         Check(schedule.TryBegin(start.AddHours(6).AddMinutes(20),true),"Periodic checks continue after a manual check");
+    }
+    static void CheckPromptGate() {
+        var gate=new UpdatePromptGate();
+        Check(!gate.Offer(null)&&!gate.Offer("")&&gate.Pending==null,"Null and empty offers leave the queue empty");
+        Check(gate.Offer("2.4.8")&&gate.Pending=="2.4.8","An offered update is queued");
+        Check(gate.TakeReady(true,false)==null&&gate.Pending=="2.4.8","A focused game holds the prompt");
+        Check(gate.TakeReady(false,true)==null&&gate.Pending=="2.4.8","A busy UI holds the prompt");
+        Check(gate.TakeReady(false,false)=="2.4.8","An idle desktop releases the prompt");
+        Check(gate.Pending==null&&gate.TakeReady(false,false)==null,"The prompt is released exactly once");
+        gate.Declined("2.4.8");
+        Check(!gate.Offer("2.4.8")&&gate.Pending==null,"A declined version stays suppressed");
+        Check(gate.Offer("2.4.9"),"A newer version can be offered after a decline");
+        Check(gate.Offer("2.4.10")&&gate.Pending=="2.4.10","A newer offer replaces an older pending version");
+        Check(!gate.Offer("2.4.9")&&gate.Pending=="2.4.10","An older offer preserves the newer pending version");
+        gate.Clear("2.4.9");
+        Check(gate.Pending=="2.4.10","Clearing another version preserves the prompt");
+        gate.Clear("2.4.10");
+        Check(gate.Pending==null,"Clearing the matching version removes the prompt");
+        Check(gate.Offer("2.4.10"),"Clearing a version does not decline it");
+        gate.Declined("2.4.10");
+        Check(gate.Pending==null&&!gate.Offer("2.4.10")&&!gate.Offer("2.4.8"),"Declining clears the match and remembers both declines");
+        Check(gate.Offer("2.4.11"),"The version is pending before it is skipped");
+        gate.Skipped="2.4.11";
+        Check(gate.Pending==null,"Skipping the pending version clears the prompt");
+        Check(!gate.Offer("2.4.11")&&gate.Pending==null,"A skipped version is not queued");
+        Check(gate.Offer("2.4.12"),"A newer version can be offered after a skip");
+        Check(!gate.Offer("2.4.11")&&gate.Pending=="2.4.12","A skipped offer preserves the newer pending version");
+        gate.Skipped=null;
+        Check(gate.TakeReady(false,false)=="2.4.12","Clearing the skip preserves the newer prompt");
+        Check(gate.Offer("2.4.11")&&gate.Pending=="2.4.11","Clearing the skip allows the old version again");
     }
     static void Check(bool pass,string name) { if(!pass)throw new Exception(name); count++; }
     static void Reject(Action action,string name) { try { action(); } catch { count++; return; } throw new Exception(name); }
@@ -618,6 +652,7 @@ static class UpdateTests {
     }
     static int Main() {
         CheckSchedule();
+        CheckPromptGate();
         string root=Path.Combine(Path.GetTempPath(),"MiniMap-UpdateTests-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {

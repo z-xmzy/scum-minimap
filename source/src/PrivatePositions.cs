@@ -106,7 +106,7 @@ namespace ScumMiniMap {
     // Opt-in, session-only sharing over a user-controlled private folder.
     internal sealed class PrivatePositions:IDisposable {
         internal const int MaximumPacketSize=131072;
-        internal sealed class Peer { internal bool Online=true;internal string Id,Name;internal Position Position;internal DateTime Updated; }
+        internal sealed class Peer { internal bool Online=true;internal string Id,Name;internal Position Position;internal DateTime Updated;internal bool Flying; }
         readonly object gate=new object();readonly string folder,id=Guid.NewGuid().ToString("N"),name;
         readonly byte[] key;readonly Timer timer;Position local;DateTime updated;volatile bool stopped;
         volatile Peer[] peers=new Peer[0];internal string Error { get;private set; }

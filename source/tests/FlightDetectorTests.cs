@@ -234,6 +234,63 @@ internal static class FlightDetectorTests
         Check(TerrainHeightField.Open(missing) == null, "missing world folder");
     }
 
+    private static void PeerTests()
+    {
+        // Flat ground at 0 cm everywhere.
+        var flat = TerrainHeightField.FromArrays(new float[] { 0, 0, 0, 0 }, 2, null, null, 1);
+        var start = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+        Func<double, double, double, double, Position> at = (x, z, yaw, unused) => new Position { X = x, Y = 0, Z = z, Yaw = yaw };
+
+        // An older version sends the game's raw yaw; 250 is outside (-180,180] while standing in a house.
+        var filter = new PeerFlightFilter();
+        bool any = false;
+        for (int i = 0; i < 20; i++)
+            any |= filter.Flying("old", at(0, 600, 250, 0), start.AddSeconds(i), flat);
+        Check(!any, "standing teammate with out-of-range raw yaw is not a plane");
+
+        filter = new PeerFlightFilter();
+        Position air = FlightShare.Encode(at(0, 30000, 90, 0), true);
+        Check(!filter.Flying("pilot", air, start, flat), "first update alone cannot prove flight");
+        bool flying = false;
+        for (int i = 1; i <= 5; i++)
+            flying = filter.Flying("pilot", FlightShare.Encode(at(i * 4000, 30000, 90, 0), true), start.AddSeconds(i), flat);
+        Check(flying, "flag plus 40 m/s at 300 m shows a plane");
+        for (int i = 6; i <= 12; i++)
+            flying = filter.Flying("pilot", FlightShare.Encode(at(20000, 30000, 90, 0), true), start.AddSeconds(i), flat);
+        Check(flying, "a few seconds without movement keeps the plane");
+        flying = filter.Flying("pilot", FlightShare.Encode(at(20000, 30000, 90, 0), true), start.AddSeconds(14), flat);
+        Check(!flying, "a stationary flag stops showing a plane after the hold");
+
+        filter = new PeerFlightFilter();
+        for (int i = 0; i <= 5; i++)
+            flying = filter.Flying("car", FlightShare.Encode(at(i * 3000, 150, 90, 0), true), start.AddSeconds(i), flat);
+        Check(!flying, "flag while fast but on the ground is not a plane");
+
+        filter = new PeerFlightFilter();
+        for (int i = 0; i <= 5; i++)
+            flying = filter.Flying("plain", at(i * 4000, 30000, 90, 0), start.AddSeconds(i), flat);
+        Check(!flying, "fast and high without the flag is not a plane");
+
+        filter = new PeerFlightFilter();
+        for (int i = 0; i <= 20; i++)
+            flying = filter.Flying("rapid", FlightShare.Encode(at(i * 400, 30000, 90, 0), true), start.AddSeconds(i * 0.1), flat);
+        Check(flying, "updates every 0.1 s still measure flight speed");
+
+        filter = new PeerFlightFilter();
+        filter.Flying("jump", air, start, flat);
+        flying = filter.Flying("jump", FlightShare.Encode(at(500000, 30000, 90, 0), true), start.AddSeconds(1), flat);
+        Check(!flying, "a teleport-sized jump is not flight speed");
+
+        filter = new PeerFlightFilter();
+        for (int i = 0; i <= 3; i++)
+            flying = filter.Flying("noterrain", FlightShare.Encode(at(i * 4000, 150, 90, 0), true), start.AddSeconds(i), null);
+        Check(flying, "without terrain data the speed test alone decides");
+
+        filter.Forget(start.AddSeconds(1000));
+        Check(!filter.Flying("noterrain", FlightShare.Encode(at(20000, 150, 90, 0), true), start.AddSeconds(1001), null),
+            "forgotten tracks start over");
+        Check(!filter.Flying(null, air, start, flat) && !filter.Flying("x", null, start, flat), "missing id or position");
+    }
     private static int Main()
     {
         try
@@ -243,6 +300,7 @@ internal static class FlightDetectorTests
             TimeTests();
             ShareTests();
             TerrainTests();
+            PeerTests();
             return 0;
         }
         catch (Exception e)
