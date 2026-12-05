@@ -136,7 +136,7 @@ namespace ScumMiniMap {
         void WpfCaptureSettings(IEnumerable<System.Windows.Forms.Control> controls) {
             WpfSettingsRevision++;wpfSettings.Clear();string group="",groupKey=null;int tab=0;
             foreach(var control in controls) {
-                if((string)control.Tag=="section") { group=control.Text;groupKey=new[]{"ShortcutHeading","SecGeneral","SecMapZones","SecAppearance","VoiceHeading","SecTrackingZoom","SecToolsShortcuts"}.FirstOrDefault(key=>group==Localization.Get(key));tab=groupKey=="ShortcutHeading"?1:(groupKey=="SecMapZones"||groupKey=="SecAppearance")?2:0;continue; }
+                if((string)control.Tag=="section") { group=control.Text;groupKey=new[]{"ShortcutHeading","SecGeneral","SecMapZones","SecAppearance","VoiceHeading","SecTrackingZoom","SecBunkerMap","SecToolsShortcuts"}.FirstOrDefault(key=>group==Localization.Get(key));tab=groupKey=="ShortcutHeading"?1:(groupKey=="SecMapZones"||groupKey=="SecAppearance")?2:0;continue; }
                 wpfSettings.Add(new WpfSettingDescriptor { Group=group,GroupKey=groupKey,Tab=tab,Control=control });
             }
         }
@@ -156,16 +156,33 @@ namespace ScumMiniMap {
         }
         internal SharedMapMarker[] WpfSharedMarkers() {
             var markers=new List<SharedMapMarker>();
-            if(searchTarget!=null&&!object.ReferenceEquals(searchTarget,wpfUnsharedTarget)&&searchTarget.Points!=null&&searchTarget.Points.Length>0) {
+            var source=zones??new List<MapZone>();
+            // Publish deaths first, including legacy dated markers, before GPS and ordinary pins.
+            foreach(var zone in CurrentDeathMarkers(source,DateTime.UtcNow)) {
+                string name=Localization.Get("DeathName");
+                DateTime? created=zone.DeathTimeUtc;
+                if(created.HasValue) {
+                    string suffix=" "+created.Value.ToUniversalTime().ToString(SquadState.DeathStampFormat,System.Globalization.CultureInfo.InvariantCulture);
+                    if(name.Length>96-suffix.Length)name=name.Substring(0,96-suffix.Length);
+                    name+=suffix;
+                }
+                var death=WpfSharedZone(zone,name);
+                if(SharedMapMarker.Valid(death))markers.Add(death);
+            }
+            // A second, ordinary GPS marker at a death destination would bypass squad expiry.
+            if(searchTarget!=null&&!searchTarget.IsDeathMarker&&!object.ReferenceEquals(searchTarget,wpfUnsharedTarget)&&searchTarget.Points!=null&&searchTarget.Points.Length>0) {
                 var point=searchTarget.Centroid;string name=searchTarget.DisplayName??"";if(name.Length>96)name=name.Substring(0,96);
                 var gps=new SharedMapMarker { Id=SharedMapMarker.GpsId,Name=name,X=point.X,Y=point.Y };
                 if(SharedMapMarker.Valid(gps))markers.Add(gps);
             }
-            markers.AddRange((zones??new List<MapZone>()).Where(zone=>zone.Category==ZoneCategory.Custom&&zone.Points!=null&&zone.Points.Length==1)
-                .OrderByDescending(zone=>zone.IsDeathMarker).ThenByDescending(zone=>zone.DeathCreatedUtc??DateTime.MinValue).Take(128)
-                .Select(zone=>new SharedMapMarker { Id=BitConverter.ToString(Convert.FromBase64String(WpfZoneKey(zone))).Replace("-",""),Name=(zone.IsDeathMarker?Localization.Get("DeathName"):zone.DisplayName)??"",Death=zone.IsDeathMarker,X=zone.Points[0].X,Y=zone.Points[0].Y })
-                .Select(marker=> { if(marker.Name.Length>96)marker.Name=marker.Name.Substring(0,96);return marker; }).Where(SharedMapMarker.Valid));
-            return markers.Take(128).ToArray();
+            markers.AddRange(source.Where(zone=>zone.Category==ZoneCategory.Custom&&zone.Points!=null&&zone.Points.Length==1&&!zone.IsDeathMarker)
+                .Select(zone=>WpfSharedZone(zone,zone.DisplayName)).Where(SharedMapMarker.Valid).Take(128-markers.Count));
+            return markers.ToArray();
+        }
+        static SharedMapMarker WpfSharedZone(MapZone zone,string name) {
+            name=name??"";
+            return new SharedMapMarker { Id=BitConverter.ToString(Convert.FromBase64String(WpfZoneKey(zone))).Replace("-",""),
+                Name=name.Length>96?name.Substring(0,96):name,Death=zone.IsDeathMarker,X=zone.Points[0].X,Y=zone.Points[0].Y };
         }
         internal WpfMapState WpfSnapshot(bool tactical) {
             WpfVerifyAccess();
@@ -325,7 +342,7 @@ namespace ScumMiniMap {
             marker.Name=renamed.Name;marker.Icon=renamed.Icon;zones[index]=marker;SettingsChanged();return true;
         }
         internal void WpfNativeTool(AppControlAction action) {
-            switch(action) { case AppControlAction.DeathMarker:TriggerDeathMarker();break;case AppControlAction.ZoneEditor:OpenZoneImport(null);break;case AppControlAction.AdminCommands:ShowAdminCommands();break;case AppControlAction.AdminPlayers:ShowAdminPlayers();break;case AppControlAction.ResetZoom:if(displayedBunker!=null) { bunkerFullZoom=bunkerMiniZoom=1;WpfCameraChanged();break; }fullMapZoom=zoom=targetZoom=1;SettingsChanged();break; }
+            switch(action) { case AppControlAction.DeathMarker:TriggerDeathMarker();break;case AppControlAction.ZoneEditor:OpenZoneImport(null);break;case AppControlAction.AdminCommands:ShowAdminCommands();break;case AppControlAction.AdminPlayers:ShowAdminPlayers();break;case AppControlAction.ResetZoom:if(displayedBunker!=null) { bunkerFullZoom=bunkerMiniZoom=1;SyncBunkerZoomOption();WpfCameraChanged();break; }fullMapZoom=zoom=targetZoom=1;SettingsChanged();break; }
         }
         internal void WpfExit() { ExitApp(); }
         internal void WpfPrepareExit() {

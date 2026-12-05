@@ -919,7 +919,9 @@ namespace ScumMiniMap {
         internal float MarkerHitRadius() { return (float)((Compact?12:14)/Math.Max(1,State==null?1:MapSide(State,ActualWidth,ActualHeight,Compact))); }
         internal static double MapSide(WpfMapState state,double width,double height,bool compact) {
             if(!compact&&state.Bunker!=null)return .92*Math.Min(width/((state.Bunker.MaxX-state.Bunker.MinX)/1521618.0),height/((state.Bunker.MaxY-state.Bunker.MinY)/1523618.0))*Math.Max(1,state.Zoom);
-            return (compact?Math.Max(width,height):Math.Min(width,height))*Math.Max(1,state.Zoom)*state.BunkerScale;
+            // The bunker minimap may zoom out below 1 (its own setting); the surface map stays at 1 or more.
+            double zoom=compact&&state.Bunker!=null?Math.Max(MapWindow.BunkerMiniZoomMin,state.Zoom):Math.Max(1,state.Zoom);
+            return (compact?Math.Max(width,height):Math.Min(width,height))*zoom*state.BunkerScale;
         }
         internal static DrawingPoint CameraCentre(WpfMapState state,double width,double height,bool compact) {
             var centre=compact&&state.Position!=null?MapWindow.ToMap(state.Position):state.Pan;
@@ -1432,6 +1434,7 @@ namespace ScumMiniMap {
             var body=new StackPanel();var nameRow=new DockPanel();var dot=new System.Windows.Shapes.Ellipse { Width=9,Height=9,Fill=WpfMapSurface.MemberInk(colourId),Margin=new Thickness(0,0,8,0),VerticalAlignment=VerticalAlignment.Center };DockPanel.SetDock(dot,Dock.Left);nameRow.Children.Add(dot);
             if(member!=null&&member.IsOwner) { var badge=WpfKit.Badge(S("SquadCaptain"));DockPanel.SetDock(badge,Dock.Right);nameRow.Children.Add(badge); }
             nameRow.Children.Add(WpfFieldTheme.Text(member==null?player.Name:member.Name+(member.IsSelf?S("SquadYou"):""),16,WpfFieldTheme.Ink,true));body.Children.Add(nameRow);
+            if(member!=null&&member.Pending)body.Children.Add(WpfFieldTheme.Text(S("SquadPending"),11,WpfFieldTheme.Muted));
             if(member!=null)body.Children.Add(WpfFieldTheme.Text(S(member.Online?"SquadOnline":"SquadOffline2"),11,WpfFieldTheme.Muted));
             if(player!=null) {
                 string ownerId=player.Id;
@@ -1452,6 +1455,20 @@ namespace ScumMiniMap {
             }
             if(member!=null&&member.MemberId!=null&&relayGroups.CanEdit(member)) {
                 var edit=WpfKit.Quiet(S("SquadEditMember"),()=>Modal(BuildSquadMemberEdit(member)),"pencil");edit.Tag="squad-member-edit:"+member.MemberId;body.Children.Add(edit);
+                var store=relayGroups;var group=store.Current;
+                if(!member.IsSelf&&group!=null&&group.IsOwner) {
+                    var kick=WpfKit.Quiet(S("SquadKick"),()=> {
+                        if(store.Current!=group||WpfKit.Ask(tactical,Localization.T("SquadKickConfirm",member.Name),S("SquadKick"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                        System.Threading.Tasks.Task.Run(()=> {
+                            if(store.Current!=group)throw new InvalidOperationException();store.KickMember(member.MemberId);
+                        }).ContinueWith(task=> {
+                            var error=task.Exception;PostUi(()=> {
+                                if(disposed)return;if(error!=null&&store.Current==group)SetSquadNotice(group,GroupFailure(error));
+                                filterIdentity=null;lastRefresh=-1000;Refresh();
+                            });
+                        });
+                    },"user-x");kick.Tag="squad-member-kick:"+member.MemberId;kick.Foreground=WpfFieldTheme.Warn;body.Children.Add(kick);
+                }
             }
             var card=WpfFieldTheme.Card(body,new Thickness(10));card.Margin=new Thickness(0,8,0,10);container.Children.Add(card);
         }
@@ -1953,7 +1970,8 @@ namespace ScumMiniMap {
             if(sharingSessions.Length>0) {
 
                 state.Peers=compact.Peers=(privatePositions==null?new PrivatePositions.Peer[0]:privatePositions.Snapshot()).Concat(relayGroups==null?new PrivatePositions.Peer[0]:relayGroups.Roster(true)).Where(peer=>(PlayerVisibility(peer.Id)&1)!=0).ToArray();
-                state.SharedMarkers=compact.SharedMarkers=squad.Receive((privatePositions==null?new SharedMapMarker[0]:privatePositions.SnapshotMarkers()).Concat(relayGroups==null?new SharedMapMarker[0]:relayGroups.Markers()).Where(PlayerMarkerVisible)).Concat(squad.Local().Select(m=> { m.Owner=S("PrivateGroupSurvivor");return m; })).ToArray();
+                // Observe incoming markers even while hidden so toggling visibility cannot renew a legacy death.
+                state.SharedMarkers=compact.SharedMarkers=squad.Receive((privatePositions==null?new SharedMapMarker[0]:privatePositions.SnapshotMarkers()).Concat(relayGroups==null?new SharedMapMarker[0]:relayGroups.Markers())).Where(PlayerMarkerVisible).Concat(squad.Local().Select(m=> { m.Owner=S("PrivateGroupSurvivor");return m; })).ToArray();
             }
             else state.SharedMarkers=compact.SharedMarkers=squad.Local();
             state.LocalPeerId=compact.LocalPeerId=sharingSessions.Select(session=>session.LocalId).FirstOrDefault();
@@ -1989,7 +2007,8 @@ StyleFollow();
             identity+="|players:"+(sharingSessions.Length==0?"off":sharingSessions.Any(session=>session.Ready)?"ready":"waiting")+string.Join(";",playerRoster.Select(peer=>peer.Id+":"+peer.Name+":"+(peer.Position!=null)));
             if(fullView&&relayGroups!=null) {
                 var current=relayGroups.Current;
-                if(current!=null)identity+="|squad:"+current.Id+":"+current.Label+":"+relayGroups.HidePosition+":"+GroupState(new RelayGroupStore.View(current))+"|"+followingPeer+"|"+string.Join(";",relayGroups.SquadMembers().Select(m=>m.MemberId+":"+m.Name+":"+m.ColorSeed+":"+m.IsOwner+":"+m.Online+":"+m.IsSelf+":"+m.PeerKey));
+                identity+="|kicked:"+relayGroups.KickedFrom;
+                if(current!=null)identity+="|squad:"+current.Id+":"+current.Label+":"+relayGroups.HidePosition+":"+GroupState(new RelayGroupStore.View(current))+"|"+followingPeer+"|"+string.Join(";",relayGroups.SquadMembers().Select(m=>m.MemberId+":"+m.Name+":"+m.ColorSeed+":"+m.IsOwner+":"+m.Online+":"+m.IsSelf+":"+m.PeerKey+":"+m.Pending));
             }
             if(fullView&&identity!=filterIdentity) { filterIdentity=identity;rebuilding=true;try { RebuildSidebar(state); }finally { rebuilding=false; } }
             if(fullView)SyncPoiControls(state.Store);
@@ -2534,6 +2553,7 @@ StyleFollow();
             if(SettingHasKey(setting,"ZoneChime"))return 3;
             if(setting.GroupKey=="SecAppearance"||setting.GroupKey=="SecMapZones")return 2;
             if(setting.GroupKey=="SecTrackingZoom"||setting.GroupKey=="VoiceHeading")return 3;
+            if(setting.GroupKey=="SecBunkerMap")return 6;
             if(setting.GroupKey=="SecToolsShortcuts"||setting.Control.Name=="AdminToolsToggle")return 5;
             return 0;
         }
@@ -2542,8 +2562,8 @@ StyleFollow();
             // sidebar with carded sections; Minimal a grouped sidebar, breadcrumb and hairline sections.
             var t=Theme;bool tabs=t.Tabs==WpfTabStyle.Strip,glass=t.GradientAccent;
             var window=Window(Localization.Get("Settings"),tabs?980:940,780);window.WindowStyle=WindowStyle.SingleBorderWindow;
-            int[] order={0,2,3,1,4,5};string[] keys={"FieldGeneral","FieldShortcuts","FieldAppearance","SettingsTracking","SettingsGroups","SettingsTools"};
-            string[] icons={"settings","keyboard","palette","volume-2","users","hard-drive-download"};string[] tints={"#8E97AD","#7C89A3","#8A6CFF","#4C9BFF","#2FCB8A","#22B8A6"};
+            int[] order={0,2,3,6,1,4,5};string[] keys={"FieldGeneral","FieldShortcuts","FieldAppearance","SettingsTracking","SettingsGroups","SettingsTools","SecBunkerMap"};
+            string[] icons={"settings","keyboard","palette","volume-2","users","hard-drive-download","layers"};string[] tints={"#8E97AD","#7C89A3","#8A6CFF","#4C9BFF","#2FCB8A","#22B8A6","#E08A3C"};
             var items=new Dictionary<int,ListBoxItem>();var labels=new Dictionary<int,TextBlock>();var groupLabels=new List<KeyValuePair<TextBlock,string>>();
             var version=WpfFieldTheme.Text("",12,WpfFieldTheme.Muted);version.FontFamily=WpfFieldTheme.MonoFont;version.VerticalAlignment=VerticalAlignment.Center;
             var heading=WpfFieldTheme.Text("",tabs?20:15,tabs?WpfFieldTheme.Muted:WpfFieldTheme.Ink,true);heading.VerticalAlignment=VerticalAlignment.Center;
@@ -2689,6 +2709,9 @@ StyleFollow();
                     var crosshairPanel=new StackPanel();AddCrosshairSettings(crosshairPanel);section("Crosshair",crosshairPanel,true);var presets=new StackPanel();presets.Children.Add(WpfFieldTheme.Button(Localization.Get("SquadPresets"),ShowMapPresets));section("SquadPresets",presets,false);RefreshSetupPreview();
                 } else if(index==3) {
                     foreach(string group in new[]{"SecTrackingZoom","VoiceHeading"}) {var panel=new StackPanel();foreach(var setting in settings.Where(item=>item.GroupKey==group||group=="VoiceHeading"&&SettingHasKey(item,"ZoneChime")))addNative(panel,setting);section(group,panel,true);}
+                } else if(index==6) {
+                    // Bunker map: its own page so later bunker options have a home.
+                    var bunker=new StackPanel();foreach(var setting in settings)addNative(bunker,setting);section("SecBunkerMap",bunker,true);
                 } else if(index==4) {
                     var groups=new StackPanel();var current=relayGroups==null?null:relayGroups.Current;
                     if(current==null) {
@@ -2864,8 +2887,8 @@ StyleFollow();
             // Every Refresh (timer, slider drags) arrives here; redraw a preview only when what it shows changed.
             foreach(var preview in new[]{setupPreview,settingsPreview}) {if(preview==null||preview.PreviewIdentity==key)continue;preview.PreviewIdentity=key;preview.Width=210.0*state.HudWidth/Math.Max(state.HudWidth,state.HudHeight);preview.Height=210.0*state.HudHeight/Math.Max(state.HudWidth,state.HudHeight);preview.State=state;preview.InvalidateVisual();}
         }
-        sealed class GuideChecklistState { internal readonly bool[] Read=new bool[6];internal bool NoNumpad; }
-        // Getting-started checklist: keyboard choice first, then six numbered confirmations worked top to bottom.
+        sealed class GuideChecklistState { internal readonly bool[] Read=new bool[4];internal bool NoNumpad; }
+        // Getting-started checklist: keyboard choice first, then four numbered confirmations worked top to bottom.
         // The SCUM menu path and the key capture sit under the line they belong to.
         FrameworkElement BuildGuideChecklist(GuideChecklistState state,Action<bool> readyChanged) {
             var root=new StackPanel();Action draw=null;
@@ -2878,24 +2901,24 @@ StyleFollow();
                     var tile=WpfKit.IconTile(noPad?"keyboard":"grid-3x3",null,34);tile.Margin=new Thickness(0,0,12,0);tile.VerticalAlignment=VerticalAlignment.Center;DockPanel.SetDock(tile,Dock.Left);face.Children.Add(tile);
                     var label=WpfKit.Strong(Localization.Get(noPad?"GuideNoNumpad":"GuideHaveNumpad"),14);label.VerticalAlignment=VerticalAlignment.Center;face.Children.Add(label);
                     var choice=WpfKit.ChoiceCard(face,state.NoNumpad==noPad,group,noPad?"guide-no-numpad":"guide-have-numpad");choice.Margin=new Thickness(noPad?5:0,0,noPad?0:5,0);
-                    choice.Checked+=(s,e)=> { if(state.NoNumpad==selected)return;state.NoNumpad=selected;state.Read[2]=state.Read[3]=false;draw(); };choices.Children.Add(choice);
+                    choice.Checked+=(s,e)=> { if(state.NoNumpad==selected)return;state.NoNumpad=selected;state.Read[1]=state.Read[2]=false;draw(); };choices.Children.Add(choice);
                 }
                 root.Children.Add(WpfKit.Section(Localization.Get("GuideKeyboardTitle"),choices));
                 var binding=engine.WpfSnapshot(false);bool defaultKey=binding.CopyKey==Program.DefaultCopyKey&&binding.CopyModifier==0;
                 bool keyReady=state.NoNumpad?binding.CopyKey!=Program.DefaultCopyKey&&binding.CopyModifier==0:defaultKey;
-                if(!keyReady)state.Read[3]=false;
+                if(!keyReady)state.Read[2]=false;
                 var progress=WpfKit.Mono("",13,WpfFieldTheme.Accent);progress.Tag="guide-progress";progress.TextTrimming=TextTrimming.None;progress.Margin=new Thickness(0,0,10,0);
                 var meter=WpfKit.Meter(0,state.Read.Length);meter.Width=84;
                 var trailing=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };trailing.Children.Add(progress);trailing.Children.Add(meter);
                 Action sync=()=> { int count=state.Read.Count(value=>value);progress.Text=count+" / "+state.Read.Length;WpfKit.SetMeter(meter,count,state.Read.Length);readyChanged(count==state.Read.Length&&keyReady); };
                 var list=new StackPanel();
-                for(int i=0;i<6;i++) {
-                    int index=i;string key=i==0?"GuideExtracted":i==1?"GuideWindowed":i==2?(state.NoNumpad?"GuideScumOther":"GuideScumNumpad"):i==3?(state.NoNumpad?"GuideMiniOther":"GuideMiniNumpad"):i==4?"GuideCloseSettings":"GuideTrackingTest";
+                for(int i=0;i<state.Read.Length;i++) {
+                    int index=i;string key=i==0?"GuideWindowed":i==1?(state.NoNumpad?"GuideScumOther":"GuideScumNumpad"):i==2?(state.NoNumpad?"GuideMiniOther":"GuideMiniNumpad"):"GuideCloseSettings";
                     var text=WpfFieldTheme.Text(Localization.Get(key),15);text.TextWrapping=TextWrapping.Wrap;
                     var check=new CheckBox { Content=text,IsChecked=state.Read[i],Tag="guide-read-"+i };
                     var details=new List<UIElement>();
-                    if(i==2)details.Add(WpfKit.Breadcrumb(new[]{"SCUM","OPTIONS","MOUSE & KEYBOARD","CONTROLS","UI","COPY LOCATION","APPLY"},5,6));
-                    if(i==3) {
+                    if(i==1)details.Add(WpfKit.Breadcrumb(new[]{"SCUM","OPTIONS","MOUSE & KEYBOARD","CONTROLS","UI","COPY LOCATION","APPLY"},5,6));
+                    if(i==2) {
                         string current=(binding.CopyModifier==0?"":PhysicalKeyCapture.KeyName(binding.CopyModifier)+" + ")+PhysicalKeyCapture.KeyName(binding.CopyKey);
                         var keyRow=new WrapPanel();var caption=WpfFieldTheme.Text(Localization.Get("WizardKeyCopy"),13,WpfFieldTheme.Muted);caption.Margin=new Thickness(0,0,10,0);keyRow.Children.Add(caption);
                         keyRow.Children.Add(WpfKit.KeyCap(current,"guide-current-key"));
@@ -2903,17 +2926,17 @@ StyleFollow();
                         if(state.NoNumpad) {
                             action=WpfKit.Primary(Localization.Get("WizardBtnCapture"),()=> {
                                 CaptureKey(Localization.Get("WizardKeyCopy"),(vk,scan)=> { if(vk==Program.DefaultCopyKey)return Localization.Get("GuideNoNumpad");string error=engine.WpfGameBind(2,vk,scan);if(error==null)engine.WpfSingleCopyKey(true);return error; },false);
-                                state.Read[3]=false;draw();
-                            },"keyboard");action.Tag="guide-capture-copy";action.IsEnabled=state.Read[2];
+                                state.Read[2]=false;draw();
+                            },"keyboard");action.Tag="guide-capture-copy";action.IsEnabled=state.Read[1];
                         } else if(!defaultKey) {
-                            action=WpfKit.Secondary(Localization.Get("GuideUseNumpad"),()=> { string error=engine.WpfGameBind(2,Program.DefaultCopyKey,0);if(error!=null) { ShowZoneMessage(error);return; }engine.WpfSingleCopyKey(true);state.Read[3]=false;draw(); },"rotate-ccw");action.Tag="guide-use-numpad";
+                            action=WpfKit.Secondary(Localization.Get("GuideUseNumpad"),()=> { string error=engine.WpfGameBind(2,Program.DefaultCopyKey,0);if(error!=null) { ShowZoneMessage(error);return; }engine.WpfSingleCopyKey(true);state.Read[2]=false;draw(); },"rotate-ccw");action.Tag="guide-use-numpad";
                         }
                         if(action!=null) { action.MinHeight=32;action.Padding=new Thickness(12,4,14,4);action.Margin=new Thickness(14,0,0,0);keyRow.Children.Add(action); }
                         details.Add(keyRow);
                     }
                     var card=WpfKit.CheckItem(check,(i+1).ToString("00",CultureInfo.InvariantCulture),details.ToArray());
-                    if(i==3)check.IsEnabled=keyReady;
-                    check.Click+=(s,e)=> { state.Read[index]=check.IsChecked==true;if(index==2&&state.NoNumpad)draw();else sync(); };list.Children.Add(card);
+                    if(i==2)check.IsEnabled=keyReady;
+                    check.Click+=(s,e)=> { state.Read[index]=check.IsChecked==true;if(index==1&&state.NoNumpad)draw();else sync(); };list.Children.Add(card);
                 }
                 root.Children.Add(WpfKit.Section(Localization.Get("GuideChecklistTitle"),list,Localization.Get("GuideChecklistIntro"),trailing));
                 sync();
@@ -3149,6 +3172,7 @@ StyleFollow();
                 }else if(step==3) {
                     content.Children.Add(intro("SetupTrackingHelp"));
                     AddSetupSettings(content,0,draw,"SecTrackingZoom",new[]{"AutoZoomSpeed","MaxZoom"});
+                    AddSetupSettings(content,0,draw,"SecBunkerMap");
                 }else if(step==4) {
                     content.Children.Add(intro("SquadConnectHelp"));
                     var card=new DockPanel();var icon=WpfKit.IconTile("users",null,44);icon.Margin=new Thickness(0,0,16,0);icon.VerticalAlignment=VerticalAlignment.Top;DockPanel.SetDock(icon,Dock.Left);card.Children.Add(icon);

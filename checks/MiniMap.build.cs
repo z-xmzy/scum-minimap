@@ -1709,6 +1709,17 @@ namespace ScumMiniMap {
             AddNumber(bar, Localization.Get("PositionInterval"), Program.TrackingIntervalMs(0,scumCopyModifierKey), 10000, Program.TrackingIntervalMs(copyIntervalMs,scumCopyModifierKey), value => { copyIntervalMs = value; next = DateTime.UtcNow; }).Increment = 50;
             bar.Controls.Add(new Label { Text=Program.CopyBindingHelp,Width=365,Height=100 });
 
+            // 5b. BUNKER MAP (its own minimap zoom, separate from the surface minimap)
+            OverlayTheme.Section(bar, Localization.Get("SecBunkerMap"));
+            FlowLayoutPanel bunkerZoomRow = new FlowLayoutPanel { Width=365, Height=31 };
+            bunkerZoomRow.Controls.Add(new Label { Text=Localization.Get("BunkerMiniZoom"), Width=220, Padding=new Padding(0,5,0,0) });
+            bunkerZoomOption = new NumericUpDown { Minimum=(decimal)BunkerMiniZoomMin, Maximum=(decimal)BunkerMiniZoomMax, DecimalPlaces=2, Increment=0.25m, Width=100 };
+            bunkerZoomOption.Value = BunkerZoomOptionValue(bunkerZoomOption);
+            NumericUpDown bunkerZoomNumber = bunkerZoomOption;
+            bunkerZoomNumber.ValueChanged += (s, e) => { if (syncingBunkerZoom) return; bunkerMiniZoom = ClampBunkerMiniZoom((float)bunkerZoomNumber.Value); SettingsChanged(); };
+            bunkerZoomRow.Controls.Add(bunkerZoomNumber); bar.Controls.Add(bunkerZoomRow);
+            bar.Controls.Add(new Label { Text=Localization.Get("BunkerMiniZoomHelp"), Width=365, Height=60, ForeColor=OverlayTheme.InkMuted });
+
             // 6. TOOLS & DATA
             OverlayTheme.Section(bar, Localization.Get("SecToolsShortcuts"));
             Button resetMapBtn = new Button { Text = Localization.Get("ResetDefaultMap"), Width = 280 };

@@ -374,7 +374,7 @@ static class MapRenderingTests {
                 var paths=(MapSidecarPaths)typeof(MapWindow).GetField("mapSidecarPaths",Hidden).GetValue(window);
                 var normal=new MapZone { Name="Death location personal waypoint",Category=ZoneCategory.Custom,Layer="Personal",Points=new[]{new PointF(.3f,.3f)} };
                 var area=new MapZone { Name="Keep custom area",Category=ZoneCategory.Custom,Layer="Personal",Points=new[]{new PointF(.1f,.1f),new PointF(.2f,.1f),new PointF(.2f,.2f)} };
-                var dated=new MapZone { Name="Death location 2026-10-07 12:00:00",Category=ZoneCategory.Custom,Layer=MapZone.DeathMarkerLayer,Points=new[]{new PointF(.4f,.4f)} };
+                var dated=new MapZone { Name="Death location "+DateTime.Now.AddMinutes(-5).ToString("yyyy-MM-dd HH:mm:ss",System.Globalization.CultureInfo.InvariantCulture),Category=ZoneCategory.Custom,Layer=MapZone.DeathMarkerLayer,Points=new[]{new PointF(.4f,.4f)} };
                 var timestamped=new MapZone { Name="Death",Category=ZoneCategory.Custom,Layer=MapZone.DeathMarkerLayer,DeathCreatedUtc=DateTime.UtcNow.AddMinutes(-4),Points=new[]{new PointF(.6f,.6f)} };
                 var candidate=new List<MapZone>{normal,area,dated,timestamped};
                 Check((bool)typeof(MapWindow).GetMethod("TryCommitZonesCore",Hidden).Invoke(window,new object[]{candidate,null,true}),

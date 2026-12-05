@@ -206,12 +206,37 @@ namespace ScumMiniMap {
             RemoveDeathMarker(hit);
             return true;
         }
-        bool RemoveDeathMarkers(List<MapZone> removed) {
+        static IEnumerable<MapZone> CurrentDeathMarkers(IEnumerable<MapZone> source,DateTime now) {
+            DateTime cutoff=now.AddMinutes(-OwnDeathMinutes);
+            // Zones are appended on save. For equal or missing times prefer the later entry.
+            return source.Where(z=>z.IsDeathMarker).Reverse()
+                .Select(z=>new { Marker=z,Time=z.DeathTimeUtc })
+                .Where(z=>!z.Time.HasValue||z.Time.Value>=cutoff)
+                .OrderByDescending(z=>z.Time).Take(MaxDeathMarkers).Select(z=>z.Marker);
+        }
+        internal static List<MapZone> DeathMarkersToRemove(IEnumerable<MapZone> source,DateTime now) {
+            var deaths=source.Where(z=>z.IsDeathMarker).ToList();
+            return deaths.Except(CurrentDeathMarkers(deaths,now)).ToList();
+        }
+        bool RemoveDeathMarkers(List<MapZone> removed,bool showNote=true) {
             if(removed.Count==0)return false;
             var candidate=new List<MapZone>(zones);
             candidate.RemoveAll(removed.Contains);
             // Commit the active map's sidecars before changing navigation or detection.
-            if(!TryCommitZonesCore(candidate,null,false)) { RenderOverlay();return false; }
+            string previousNote=note;
+            if(!TryCommitZonesCore(candidate,null,!showNote)) {
+                if(!showNote)note=previousNote;
+                else RenderOverlay();
+                return false;
+            }
+            FinishDeathMarkerRemoval(removed,showNote);
+            SettingsChanged();RenderOverlay();
+            return true;
+        }
+        void FinishDeathMarkerRemoval(List<MapZone> removed,bool showNote) {
+            if(removed.Count==0)return;
+            // A pending route calculation must not restart navigation to a deleted marker.
+            if(removed.Contains(wpfQueuedTarget))wpfQueuedTarget=null;
             bool removedDestination=removed.Contains(searchTarget);
             if(removedDestination) {
                 searchTarget=null;activeRoute=null;routeGeneration++;lastRouteTarget=null;
@@ -221,12 +246,13 @@ namespace ScumMiniMap {
                 lastVoicePosition=null;lastVoiceRoute=null;
             }
             foreach(var marker in removed) { departedDeathMarkers.Remove(marker);recoveredDeathMarkers.Remove(marker); }
-            // A capture already in progress belongs to the state before removal.
-            // A still-visible death screen stays dismissed until clear gameplay samples rearm it.
-            deathProbeGeneration++;deathBannerState.DismissCurrentScreen();firstDeathBannerPosition=null;
-            note=Localization.T("NoteDeathMarkersRemoved",removed.Count);
-            SettingsChanged();RenderOverlay();
-            return true;
+            // Expiring or recovering an old marker must not dismiss a new death screen.
+            if(showNote) {
+                // A capture already in progress belongs to the state before removal.
+                // A still-visible death screen stays dismissed until clear gameplay samples rearm it.
+                deathProbeGeneration++;deathBannerState.DismissCurrentScreen();firstDeathBannerPosition=null;
+                note=Localization.T("NoteDeathMarkersRemoved",removed.Count);
+            }
         }
         internal void ClearReachedDeathMarkers(PointF currentPoint) {
             departedDeathMarkers.RemoveWhere(z=>!zones.Contains(z));
@@ -239,20 +265,15 @@ namespace ScumMiniMap {
                 else if(distance<=25&&departedDeathMarkers.Contains(marker))recoveredDeathMarkers.Add(marker);
                 else if(distance>=50)departedDeathMarkers.Add(marker);
             }
-            if(reached.Count==0)return;
-            var candidate=new List<MapZone>(zones);
-            candidate.RemoveAll(z=>reached.Contains(z));
-            if(!TryCommitZonesCore(candidate,null,true))return;
-            if(reached.Contains(searchTarget)) {
-                ClearActiveWaypoint();
-            }
-            foreach(MapZone marker in reached) { departedDeathMarkers.Remove(marker);recoveredDeathMarkers.Remove(marker); }
-            SettingsChanged();
+            // Recovery must also release a voice target that differs from the active waypoint.
+            RemoveDeathMarkers(reached,false);
         }
         void RefreshDeathLabels(DateTime now) {
             if(now<nextDeathLabelRefresh)return;
             nextDeathLabelRefresh=now.AddSeconds(10);
-            foreach(MapZone marker in zones)if(marker.IsDeathMarker) { terrainKey=null;lastFrameKey=null;locationDescriptionRevision++;InvalidateFullMapSidebar();break; }
+            bool changed=RemoveDeathMarkers(DeathMarkersToRemove(zones,now),false);
+            // Invalidate the cached label even when expiry removed the last death marker.
+            if(changed||zones.Any(marker=>marker.IsDeathMarker)) { terrainKey=null;lastFrameKey=null;locationDescriptionRevision++;InvalidateFullMapSidebar(); }
         }
         bool automaticDeathMarkers=true,deathProbeBusy;
         int deathProbeGeneration;

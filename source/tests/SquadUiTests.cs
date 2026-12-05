@@ -21,9 +21,9 @@ class SquadUiTests {
         try {
             var nav=Children(window).OfType<ListBox>().Single(c=>c.Tag as string=="settings-categories");
             Action<int> select=index=> {nav.SelectedItem=nav.Items.Cast<ListBoxItem>().Single(item=>item.Tag as string=="settings-category:"+index);Pump();window.UpdateLayout();};
-            Check(nav.Items.Count==6&&nav.Items.Cast<ListBoxItem>().All(item=>System.Windows.Automation.AutomationProperties.GetName(item).Length>0),"Settings has six named categories with a selected-item state");
+            Check(nav.Items.Count==7&&nav.Items.Cast<ListBoxItem>().All(item=>System.Windows.Automation.AutomationProperties.GetName(item).Length>0),"Settings has seven named categories (including Bunker map) with a selected-item state");
             var footer=Children(window).OfType<DockPanel>().Single(p=>p.Tag as string=="settings-footer");Check(Children(footer).OfType<Button>().Count()==1,"Settings footer contains only Done");
-            foreach(int index in new[]{0,2,3,1,4,5}) {
+            foreach(int index in new[]{0,2,3,6,1,4,5}) {
                 select(index);
                 foreach(var control in Children(window).OfType<FrameworkElement>().Where(c=>c.Resources.Contains("native-setting"))) {var setting=control.Resources["native-setting"];Check(!assigned.ContainsKey(setting),"Native setting appears in only one category: "+Get(setting,"GroupKey")+" / "+((System.Windows.Forms.Control)Get(setting,"Control")).Text);assigned.Add(setting,index);}
                 var tags=Children(window).OfType<FrameworkElement>().Select(c=>c.Tag as string).ToArray();
@@ -762,23 +762,23 @@ class SquadUiTests {
             try {
                 Action<int,bool> mark=(index,value)=> {var box=Children(tutorial).OfType<CheckBox>().Single(c=>c.Tag as string=="guide-read-"+index);box.IsChecked=value;box.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));};
                 Func<Button> done=()=>Children(tutorial).OfType<Button>().Single(b=>b.Tag as string=="guide-done");
-                Check(Children(tutorial).OfType<CheckBox>().Count(c=>(c.Tag as string??"").StartsWith("guide-read-"))==6&&!done().IsEnabled,"Getting-started guide has six readable acknowledgements and waits for them");
+                Check(Children(tutorial).OfType<CheckBox>().Count(c=>(c.Tag as string??"").StartsWith("guide-read-"))==4&&!done().IsEnabled,"Getting-started guide has four readable acknowledgements and waits for them");
                 Check(!Children(tutorial).OfType<Button>().Any(b=>b.Tag as string=="guide-capture-copy"||b.Tag as string=="guide-use-numpad"),"Default number-pad users have no rebinding action to perform");
                 Check(Children(tutorial).OfType<TextBlock>().Any(t=>t.Text.Contains("do not need to change"))&&Children(tutorial).OfType<TextBlock>().Where(t=>t.Text.Contains("Copy Location")).All(t=>t.TextWrapping==TextWrapping.Wrap||t.Tag as string=="guide-current-key"),"Number-pad instructions explicitly say to leave MiniMap's default key alone");
-                for(int i=0;i<6;i++)mark(i,true);Check(done().IsEnabled,"Reading every line enables Done");mark(0,false);Check(!done().IsEnabled,"Unchecking a line disables completion again");mark(0,true);
+                for(int i=0;i<4;i++)mark(i,true);Check(done().IsEnabled,"Reading every line enables Done");mark(0,false);Check(!done().IsEnabled,"Unchecking a line disables completion again");mark(0,true);
                 tutorial.ShowActivated=false;tutorial.WindowStartupLocation=WindowStartupLocation.Manual;tutorial.Left=-32000;tutorial.Top=-32000;tutorial.Show();tutorial.UpdateLayout();Capture(tutorial,Path.Combine(folder,"guide-numpad.png"));
                 int beforeKey=(int)Get(engine,"scumCopyKey");
                 Children(tutorial).OfType<RadioButton>().Single(b=>b.Tag as string=="guide-no-numpad").IsChecked=true;
                 Check(!done().IsEnabled&&(int)Get(engine,"scumCopyKey")==beforeKey,"Selecting no number pad resets key acknowledgements without silently changing bindings");
-                var captureCopy=Children(tutorial).OfType<Button>().Single(b=>b.Tag as string=="guide-capture-copy");Check(!captureCopy.IsEnabled,"No-number-pad path asks users to set SCUM first");mark(2,true);
+                var captureCopy=Children(tutorial).OfType<Button>().Single(b=>b.Tag as string=="guide-capture-copy");Check(!captureCopy.IsEnabled,"No-number-pad path asks users to set SCUM first");mark(1,true);
                 captureCopy=Children(tutorial).OfType<Button>().Single(b=>b.Tag as string=="guide-capture-copy");Check(captureCopy.IsEnabled,"Acknowledging SCUM's key enables the in-guide MiniMap capture button");
                 var captureTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(150)};bool captured=false;captureTimer.Tick+=(sender,e)=> {captureTimer.Stop();var captureWindow=Application.Current.Windows.OfType<Window>().Single(w=>w!=tutorial&&w.Title=="Copy Coordinate Key");Call(engine,"WpfGameBind",2,0x76,0);captured=true;captureWindow.Close();};captureTimer.Start();
                 captureCopy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(captured&&Children(tutorial).OfType<TextBlock>().Any(t=>t.Tag as string=="guide-current-key"&&t.Text.Contains("F7")),"Actual guide capture button opens key capture and refreshes the chosen MiniMap key");
-                for(int i=0;i<6;i++)mark(i,true);Check(done().IsEnabled,"No-number-pad path completes after matching MiniMap and acknowledging each line");
+                for(int i=0;i<4;i++)mark(i,true);Check(done().IsEnabled,"No-number-pad path completes after matching MiniMap and acknowledging each line");
                 Check(!Children(tutorial).OfType<CheckBox>().Any(c=>c.Tag as string=="guide-dont-show"),"Required setup offers no don't-show-again bypass");
                 tutorial.UpdateLayout();Capture(tutorial,Path.Combine(folder,"guide-no-numpad.png"));Call(engine,"WpfGameBind",2,beforeKey,0);
             }finally { tutorial.Close(); }
-            var tutorialWizard=(Window)Call(runtime,"BuildOnboarding",0);try { Check(Children(tutorialWizard).OfType<CheckBox>().Count(c=>(c.Tag as string??"").StartsWith("guide-read-"))==6,"Detailed first-time setup uses the same accessible checklist"); }finally { tutorialWizard.Close(); }
+            var tutorialWizard=(Window)Call(runtime,"BuildOnboarding",0);try { Check(Children(tutorialWizard).OfType<CheckBox>().Count(c=>(c.Tag as string??"").StartsWith("guide-read-"))==4,"Detailed first-time setup uses the same accessible checklist"); }finally { tutorialWizard.Close(); }
             Set(engine,"wpfOnboardingVersion","");Set(engine,"isFirstLaunch",true);
             var guideSettings=(Window)Call(runtime,"BuildSettings",0);guideSettings.ContentRendered+=(s,e)=>Children(guideSettings).OfType<Button>().Single(b=>b.Tag as string=="first-time-guide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Call(runtime,"Modal",guideSettings);Pump();var switchingGuide=(Window)Get(runtime,"setupWindow");

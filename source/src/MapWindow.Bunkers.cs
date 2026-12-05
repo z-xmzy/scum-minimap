@@ -18,7 +18,19 @@ namespace ScumMiniMap {
         readonly Dictionary<string,DateTime> bunkerImageRetry=new Dictionary<string,DateTime>();
         BunkerFloor displayedBunker;
         string bunkerManualView;
+        // The bunker minimap keeps its own saved zoom (Settings > Bunker map), separate
+        // from the surface minimap. 1 shows about 30 m across; below 1 shows more.
+        internal const float BunkerMiniZoomMin=.25f,BunkerMiniZoomMax=8f;
         float bunkerMiniZoom=1,bunkerFullZoom=1;
+        // Settings > Bunker map control; kept in step when zoom keys change the value inside a bunker.
+        System.Windows.Forms.NumericUpDown bunkerZoomOption;
+        bool syncingBunkerZoom;
+        decimal BunkerZoomOptionValue(System.Windows.Forms.NumericUpDown option) {return Math.Max(option.Minimum,Math.Min(option.Maximum,(decimal)Math.Round(bunkerMiniZoom,2)));}
+        void SyncBunkerZoomOption() {
+            var option=bunkerZoomOption;if(option==null||option.IsDisposed)return;decimal value=BunkerZoomOptionValue(option);if(option.Value==value)return;
+            syncingBunkerZoom=true;try {option.Value=value;}finally {syncingBunkerZoom=false;}
+        }
+        static float ClampBunkerMiniZoom(float value) {return float.IsNaN(value)||float.IsInfinity(value)?1:Math.Max(BunkerMiniZoomMin,Math.Min(BunkerMiniZoomMax,value));}
         PointF bunkerPan;
         bool bunkerFollow=true;
         readonly Dictionary<string,Task<BitmapSource>> bunkerImages=new Dictionary<string,Task<BitmapSource>>();
@@ -82,7 +94,7 @@ namespace ScumMiniMap {
             state.Bunker=null;state.BunkerImage=null;state.BunkerScale=1;state.BunkerCaption=null;
             BunkerFloor floor=InBunker&&DateTime.UtcNow-updated<TimeSpan.FromSeconds(15)?bunkerTracker.Current:null;
             if(floor==null) { displayedBunker=null;bunkerManualView=null;bunkerImageError=null;if(bunkerError!=null)state.TrackingStatus+=" — "+bunkerError;return; }
-            if(displayedBunker==null||displayedBunker.BunkerId!=floor.BunkerId) { bunkerMiniZoom=bunkerFullZoom=1;bunkerFollow=true;bunkerManualView=null; }
+            if(displayedBunker==null||displayedBunker.BunkerId!=floor.BunkerId) { bunkerFullZoom=1;bunkerFollow=true;bunkerManualView=null; }
             floor=bunkerLoad.Result.ViewFor(floor,position.X,position.Y,position.Z);
             state.BunkerCurrentView=floor.Id;
             if(tactical&&bunkerManualView!=null)floor=bunkerLoad.Result.Views.FirstOrDefault(v=>v.Id==bunkerManualView&&v.BunkerId==floor.BunkerId)??floor;
@@ -146,7 +158,7 @@ namespace ScumMiniMap {
             if(displayedBunker==null)return false;
             float factor=(float)Math.Pow(1f+zoomStepPercent/100f,direction);
             if(tactical)bunkerFullZoom=Math.Max(1,Math.Min(32,bunkerFullZoom*factor));
-            else bunkerMiniZoom=Math.Max(1,Math.Min(32,bunkerMiniZoom*factor));
+            else { bunkerMiniZoom=ClampBunkerMiniZoom(bunkerMiniZoom*factor);SyncBunkerZoomOption(); }
             return true;
         }
         bool PanBunker(PointF point) {

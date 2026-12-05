@@ -187,7 +187,11 @@ namespace ScumMiniMap {
         readonly System.Collections.Generic.Dictionary<string,PrivatePositions.Peer> lastKnown=new System.Collections.Generic.Dictionary<string,PrivatePositions.Peer>(StringComparer.Ordinal);
         bool holdLocal;
         sealed class Link { internal System.Net.Sockets.TcpClient Client;internal Stream Stream;internal string Id;internal readonly System.Collections.Generic.Dictionary<string,long> Sequences=new System.Collections.Generic.Dictionary<string,long>(); }
-        readonly object gate=new object();readonly byte[] key;readonly string id=Guid.NewGuid().ToString("N"),name;
+        readonly object gate=new object();readonly byte[] key;readonly string id=Guid.NewGuid().ToString("N");volatile string name;
+        internal volatile int StaleLinkSeconds;
+        bool LinkVisible(Publication publication,DateTime now) {
+            int seconds=StaleLinkSeconds;return seconds<=0||(now-publication.Seen).TotalSeconds<=seconds;
+        }
         readonly System.Collections.Generic.Dictionary<string,Publication> publications=new System.Collections.Generic.Dictionary<string,Publication>();
         readonly System.Collections.Generic.List<Link> links=new System.Collections.Generic.List<Link>();
         readonly System.Net.Sockets.TcpListener listener;readonly Timer timer;readonly bool host;
@@ -212,11 +216,17 @@ namespace ScumMiniMap {
             using(var mac=new HMACSHA256(secret))return BitConverter.ToString(mac.ComputeHash(Encoding.UTF8.GetBytes("SCUM MiniMap opaque relay room v1"))).Replace("-","").ToLowerInvariant();
         }
         internal string LocalId { get { return id; } }
-        internal string Name { get { return name; } }
+        internal string Name { get { return name; } set { name=value; } }
         internal string Address { get;private set; }
         internal void SetShareAddress(string value) { if(host&&value!=null&&value.Length<=253)Address=value.Trim(); }
         internal int Port { get;private set; }
-        internal int Connections { get { lock(gate)return host?links.Count(link=>link.Id!=null):Relay?(ready?publications.Values.Count(p=>p.Id!=id&&PrivatePositions.Fresh(p.Seen,clock())):0):(ready?links.Count:0); } }
+        internal int Connections { get { lock(gate) {
+            var now=clock();
+            if(host)return links.Count(link=> { Publication p;return link.Id!=null&&(StaleLinkSeconds<=0||publications.TryGetValue(link.Id,out p)&&LinkVisible(p,now)); });
+            if(!ready)return 0;
+            if(Relay)return publications.Values.Count(p=>p.Id!=id&&PrivatePositions.Fresh(p.Seen,now)&&LinkVisible(p,now));
+            return StaleLinkSeconds<=0||publications.Values.Any(p=>p.Id!=id&&LinkVisible(p,now))?links.Count:0;
+        } } }
         internal DirectPositions(bool host,string address,int port,string secret,string name,bool configureRouter=false,Func<DateTime> clock=null):this(host,address,port,secret,name,configureRouter,clock,false,null) {}
         internal DirectPositions(bool host,string address,int port,string secret,string name,bool configureRouter,Func<DateTime> clock,bool relay,string certificate=null):this(host,address,port,secret,name,configureRouter,clock,relay,certificate,null) {}
         internal DirectPositions(bool host,string address,int port,string secret,string name,bool configureRouter,Func<DateTime> clock,bool relay,string certificate,string group,string colorSeed=null,string memberToken=null,string ownerToken=null,bool persistentMember=false) {
@@ -258,9 +268,9 @@ namespace ScumMiniMap {
             if(next.Length!=localMarkers.Length||next.Where((m,i)=>m.Id!=localMarkers[i].Id||m.Name!=localMarkers[i].Name||m.X!=localMarkers[i].X||m.Y!=localMarkers[i].Y||m.Death!=localMarkers[i].Death).Any())markerRevision++;
             localMarkers=next;
         } }
-        internal PrivatePositions.Peer[] Snapshot() { lock(gate) { if(stopped||!ready)return new PrivatePositions.Peer[0];var now=clock();return publications.Values.Where(p=>p.Id!=id).Select(p=>Visible(p,now)).Where(p=>p!=null).ToArray(); } }
-        internal SharedMapMarker[] SnapshotMarkers() { lock(gate)return stopped||!ready?new SharedMapMarker[0]:publications.Values.Where(p=>p.Id!=id&&PrivatePositions.Fresh(p.Seen,clock())).SelectMany(p=>p.Markers).Select(marker=>marker.Copy()).ToArray(); }
-        internal PrivatePositions.Peer[] Roster() { lock(gate) { if(stopped||!ready)return new PrivatePositions.Peer[0];var now=clock();return publications.Values.Where(p=>p.Id!=id&&PrivatePositions.Fresh(p.Seen,now)).Select(p=> { var shown=Visible(p,now);return new PrivatePositions.Peer { Id=p.Id,Name=p.Peer.Name,Position=shown==null?null:shown.Position,Updated=shown==null?p.Peer.Updated:shown.Updated }; }).OrderBy(p=>p.Name,StringComparer.CurrentCultureIgnoreCase).ThenBy(p=>p.Id,StringComparer.Ordinal).ToArray(); } }
+        internal PrivatePositions.Peer[] Snapshot() { lock(gate) { if(stopped||!ready)return new PrivatePositions.Peer[0];var now=clock();return publications.Values.Where(p=>p.Id!=id&&LinkVisible(p,now)).Select(p=>Visible(p,now)).Where(p=>p!=null).ToArray(); } }
+        internal SharedMapMarker[] SnapshotMarkers() { lock(gate) { if(stopped||!ready)return new SharedMapMarker[0];var now=clock();return publications.Values.Where(p=>p.Id!=id&&PrivatePositions.Fresh(p.Seen,now)&&LinkVisible(p,now)).SelectMany(p=>p.Markers).Select(marker=>marker.Copy()).ToArray(); } }
+        internal PrivatePositions.Peer[] Roster() { lock(gate) { if(stopped||!ready)return new PrivatePositions.Peer[0];var now=clock();return publications.Values.Where(p=>p.Id!=id&&PrivatePositions.Fresh(p.Seen,now)&&LinkVisible(p,now)).Select(p=> { var shown=Visible(p,now);return new PrivatePositions.Peer { Id=p.Id,Name=p.Peer.Name,Position=shown==null?null:shown.Position,Updated=shown==null?p.Peer.Updated:shown.Updated }; }).OrderBy(p=>p.Name,StringComparer.CurrentCultureIgnoreCase).ThenBy(p=>p.Id,StringComparer.Ordinal).ToArray(); } }
         void Accept() {
             while(!stopped)try { var client=listener.AcceptTcpClient();lock(gate) { if(stopped||links.Count>=8) { client.Close();continue; }Attach(client); } }catch(Exception e) { if(!stopped)error=e.Message;break; }
         }

@@ -606,6 +606,9 @@ SecGeneral|Ogólne i przewodniki
 SecMapZones|Mapa i strefy
 SecToolsShortcuts|Narzędzia i skróty
 SecTrackingZoom|Śledzenie i przybliżenie
+SecBunkerMap|Mapa bunkra
+BunkerMiniZoom|Przybliżenie minimapy w bunkrach
+BunkerMiniZoomHelp|Oddzielne od zwykłego przybliżenia minimapy. Przy 1 minimapa pokazuje około 30 m; mniejsze wartości pokazują więcej bunkra, większe przybliżają. Klawisze przybliżenia w bunkrze też zmieniają tę wartość.
 SecondsAgo|{0} s temu
 SectorCentre| / Środek sektora
 SelectAll|Zaznacz wszystko

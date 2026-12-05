@@ -11,6 +11,10 @@ namespace ScumMiniMap {
     // ping expiry and route ordering. No new relay messages or services are used.
     internal sealed class SquadState {
         internal const int PingSeconds=60,MaximumStops=16;
+        internal const int SquadDeathMinutes=10;
+        internal const string DeathStampFormat="yyyy-MM-dd'T'HH:mm:ss'Z'";
+        sealed class DeathSighting { internal DateTime First,Last; }
+        readonly Dictionary<string,DeathSighting> deathSightings=new Dictionary<string,DeathSighting>(StringComparer.Ordinal);
         readonly Func<DateTime> clock;
         readonly Dictionary<string,DateTime> firstPings=new Dictionary<string,DateTime>(StringComparer.Ordinal);
         readonly List<SharedMapMarker> pings=new List<SharedMapMarker>();
@@ -37,9 +41,45 @@ namespace ScumMiniMap {
             if(!firstPings.TryGetValue(key,out first)) { if(firstPings.Count>=2048)return false;firstPings[key]=first=clock(); }
             return clock()-first<TimeSpan.FromSeconds(PingSeconds)&&clock()>=first;
         }
+        bool VisibleDeath(SharedMapMarker marker,DateTime now,out DateTime created) {
+            string key=(marker.OwnerId??"")+":"+marker.Id;
+            DeathSighting seen;
+            created=now;
+            if(!deathSightings.TryGetValue(key,out seen)) {
+                if(deathSightings.Count>=2048)return false;
+                deathSightings.Add(key,seen=new DeathSighting { First=now });
+            }
+            // Held snapshots refresh retention only. They cannot restart the visibility timer.
+            seen.Last=now;
+            created=seen.First;
+            DateTime cutoff=now.AddMinutes(-SquadDeathMinutes);
+            if(seen.First<cutoff)return false;
+            string token=marker.Name.Substring(marker.Name.LastIndexOf(' ')+1);
+            DateTime stamp;
+            if(DateTime.TryParseExact(token,DeathStampFormat,CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out stamp)&&stamp<=now.AddMinutes(2))created=stamp;
+            return created>=cutoff;
+        }
         internal SharedMapMarker[] Receive(IEnumerable<SharedMapMarker> markers) {
-            foreach(var key in firstPings.Where(p=>clock()-p.Value>TimeSpan.FromMinutes(5)).Select(p=>p.Key).ToArray())firstPings.Remove(key);
-            return markers.Where(SharedMapMarker.Valid).Where(m=>!IsPing(m)||Alive(m,m.OwnerId??"")).Select(m=>m.Copy()).ToArray();
+            DateTime now=clock();
+            foreach(var key in firstPings.Where(p=>now-p.Value>TimeSpan.FromMinutes(5)).Select(p=>p.Key).ToArray())firstPings.Remove(key);
+            foreach(var key in deathSightings.Where(p=>now-p.Value.Last>TimeSpan.FromHours(1)).Select(p=>p.Key).ToArray())deathSightings.Remove(key);
+            var result=new List<SharedMapMarker>();
+            var deaths=new List<KeyValuePair<SharedMapMarker,DateTime>>();
+            foreach(var marker in markers.Where(SharedMapMarker.Valid)) {
+                if(marker.Death) {
+                    DateTime created;
+                    if(VisibleDeath(marker,now,out created))deaths.Add(new KeyValuePair<SharedMapMarker,DateTime>(marker,created));
+                } else if(!IsPing(marker)||Alive(marker,marker.OwnerId??""))result.Add(marker.Copy());
+            }
+            foreach(var owner in deaths.GroupBy(d=>d.Key.OwnerId??"")) {
+                // Overlapping snapshots and same-spot replacements consume only one visible slot.
+                var newest=owner.OrderByDescending(d=>d.Value).Select(d=>d.Key)
+                    .GroupBy(m=>m.Id,StringComparer.Ordinal).Select(g=>g.First())
+                    .GroupBy(m=>new { m.X,m.Y }).Select(g=>g.First()).Take(5);
+                result.AddRange(newest.Select(m=>m.Copy()));
+            }
+            return result.ToArray();
         }
         internal SharedMapMarker[] Local() {
             pings.RemoveAll(p=>!Alive(p,"local"));return pings.Concat(stops).Select(m=>m.Copy()).ToArray();

@@ -6,7 +6,46 @@ using ScumMiniMap;
 class SquadStateTests {
     static void Check(bool value,string name) { if(!value)throw new Exception(name);Console.WriteLine("PASS: "+name); }
     static void Await(Func<bool> condition) { for(int i=0;i<100;i++) { if(condition())return;Thread.Sleep(100); }throw new Exception("Encrypted exchange timed out"); }
+    static SharedMapMarker Death(string owner,int id,DateTime? stamp) {
+        string name="Death marker";
+        if(stamp.HasValue)name+=" "+stamp.Value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",System.Globalization.CultureInfo.InvariantCulture);
+        return new SharedMapMarker { OwnerId=owner,Id=id.ToString("X64"),Name=name,Death=true,X=.1+id*.01,Y=.5 };
+    }
+    static void TestDeathMarkers() {
+        DateTime start=new DateTime(2026,2,3,12,0,0,DateTimeKind.Utc),now=start;
+        var receiver=new SquadState(()=>now);
+        var dated=Death("A",1,start.AddMinutes(-9));
+        var legacy=Death("A",2,null);
+        var future=Death("A",3,start.AddHours(1));
+        var batch=new[]{dated,legacy,future};
+        Check(receiver.Receive(batch).Length==3,"Nine-minute death, legacy death and skewed clock death are visible");
+        now=start.AddMinutes(2);
+        Check(receiver.Receive(batch).Select(m=>m.Id).SequenceEqual(new[]{legacy.Id,future.Id}),"Eleven-minute death expires by sender time");
+        now=start.AddMinutes(9);
+        Check(receiver.Receive(batch).Length==2,"Legacy and future timestamps use first sighting across heartbeats");
+        now=start.AddMinutes(10).AddSeconds(1);
+        Check(receiver.Receive(batch).Length==0,"Legacy and future timestamps expire after ten minutes from first sighting");
+        for(int minute=20;minute<=80;minute+=10) {
+            now=start.AddMinutes(minute);
+            Check(receiver.Receive(new[]{legacy}).Length==0,"Held legacy snapshot stays expired at minute "+minute);
+        }
+        now=now.AddHours(1).AddSeconds(1);
+        Check(receiver.Receive(new[]{legacy}).Length==1,"Legacy identity is forgotten after an hour unseen");
+
+        now=start;receiver=new SquadState(()=>now);
+        var a=Enumerable.Range(1,7).Select(i=>Death("A",i,start.AddMinutes(i-7))).ToArray();
+        var b=Enumerable.Range(1,7).Select(i=>Death("B",i,start.AddMinutes(1-i))).ToArray();
+        var replacement=Death("A",8,start.AddSeconds(1));
+        replacement.X=a[6].X;
+        var shown=receiver.Receive(a.Concat(b.Reverse()).Concat(new[]{a[6].Copy(),replacement}));
+        var expectedA=a.Skip(2).Take(4).Select(m=>m.Id).Concat(new[]{replacement.Id});
+        Check(shown.Where(m=>m.OwnerId=="A").Select(m=>m.Id).OrderBy(id=>id).SequenceEqual(expectedA),
+            "Owner A keeps its newest five distinct deaths after a same-spot replacement");
+        Check(shown.Where(m=>m.OwnerId=="B").Select(m=>m.Id).OrderBy(id=>id).SequenceEqual(b.Take(5).Select(m=>m.Id)),
+            "Owner B has an independent five-death limit even with identical marker IDs");
+    }
     static void Main() {
+        TestDeathMarkers();
         var now=DateTime.UtcNow;var sender=new SquadState(()=>now);var receiver=new SquadState(()=>now);
         Check(sender.Ping(0,"Danger",.2,.3),"Danger ping accepted at a valid position");Check(!sender.Ping(1,"Loot",.2,.3),"Repeated ping presses are rate limited");
         var ping=sender.Local().Single();Check(SharedMapMarker.Valid(ping)&&SquadState.IsPing(ping),"Ping fits the existing encrypted marker protocol");ping.OwnerId="groupA:player";

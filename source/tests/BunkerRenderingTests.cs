@@ -87,6 +87,14 @@ class BunkerRenderingTests {
             Set(surface,"Compact",true);Set(surface,"State",compact);
             surface.Measure(new Size(360,360));surface.Arrange(new Rect(0,0,360,360));surface.InvalidateVisual();surface.UpdateLayout();
             Save(surface,Path.Combine(args[0],"bunker-mini.png"),360,360);
+            // The bunker minimap has its own zoom: it may go below 1 and never touches the surface minimap zoom.
+            var surfaceZoom=Get(window,"zoom");Call(window,"WpfZoom",false,-4);var zoomedOut=Call(window,"WpfSnapshot",false);
+            Check((float)Get(zoomedOut,"Zoom")<1&&Equals(Get(window,"zoom"),surfaceZoom),"bunker minimap zooms out below 1 without changing the surface minimap zoom");
+            double outSide=(double)type.GetMethod("MapSide",F).Invoke(null,new object[]{zoomedOut,360.0,360.0,true});
+            Check(360/outSide*1521618.0>visibleCm*1.2,"zooming the bunker minimap out shows more of the bunker");
+            Set(surface,"State",zoomedOut);surface.InvalidateVisual();surface.UpdateLayout();Save(surface,Path.Combine(args[0],"bunker-mini-out.png"),360,360);
+            Call(window,"WpfZoom",false,-40);Check((float)Get(Call(window,"WpfSnapshot",false),"Zoom")==.25f,"bunker minimap zoom stops at its minimum");
+            Set(window,"bunkerMiniZoom",1f);Set(surface,"State",compact);surface.InvalidateVisual();surface.UpdateLayout();
             var runtimeType=assembly.GetType("ScumMiniMap.WpfFieldConsoleRuntime");
             var runtime=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(runtimeType);
             Set(runtime,"engine",window);Set(runtime,"application",Application.Current??new Application());Set(runtime,"disposed",true);
@@ -110,7 +118,9 @@ class BunkerRenderingTests {
             var saved=(MapZone[])Get(Call(window,"WpfSnapshot",true),"Saved");
             Check(saved.Any(z=>z.Name=="Synthetic bunker marker"&&Math.Abs(z.Centroid.X-mapped.X)<1e-6),"indoor marker retains world-coordinate alignment");
             Set(window,"position",new Position { X=500000,Y=500000,Z=50000 });Set(window,"updated",DateTime.UtcNow.AddMilliseconds(1));Call(window,"ObserveBunker");
+            Set(window,"bunkerMiniZoom",.5f);
             var outside=Call(window,"WpfSnapshot",true);Check(Get(outside,"Bunker")==null&&Equals(Get(outside,"Zoom"),worldZoom),"teleport restores world map and zoom");
+            Check((float)Get(window,"bunkerMiniZoom")==.5f,"leaving a bunker keeps the bunker minimap zoom setting");
         }
     }
     static void Save(FrameworkElement visual,string path,int w,int h) {

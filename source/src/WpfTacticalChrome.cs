@@ -801,9 +801,10 @@ namespace ScumMiniMap {
             squadPage.IsEnabled=!squadLeaving;
             if(current==null) {
                 squadPage.Children.Add(SectionHeader(S("TabSquad")));squadPage.Children.Add(SquadHelp("SquadJoinHelp"));
+                string kicked=store==null?null:store.KickedFrom;if(kicked!=null)squadPage.Children.Add(WpfKit.Note(Localization.T("SquadKickedNotice",kicked),"warn"));
                 var actions=new UniformGrid { Columns=2,Margin=new Thickness(-3,0,-3,14) };squadPage.Children.Add(actions);
-                var join=WpfFieldTheme.Button(S("SquadJoin"),()=>ShowSquadEntry(false));join.Tag="sidebar-squad-join";
-                var create=WpfFieldTheme.Button(S("SquadCreate"),()=>ShowSquadEntry(true));create.Tag="sidebar-squad-create";
+                var join=WpfFieldTheme.Button(S("SquadJoin"),()=> { if(store!=null)store.ClearKickedNotice();ShowSquadEntry(false); });join.Tag="sidebar-squad-join";
+                var create=WpfFieldTheme.Button(S("SquadCreate"),()=> { if(store!=null)store.ClearKickedNotice();ShowSquadEntry(true); });create.Tag="sidebar-squad-create";
                 WpfFieldTheme.IconLabel(join,"link",true,20);WpfFieldTheme.IconLabel(create,"user-plus",true,20);
                 foreach(var button in new[]{join,create}) { button.ToolTip=button.Content;button.Margin=new Thickness(3,0,3,0);button.FontSize=12;button.Padding=new Thickness(6,10,6,9);actions.Children.Add(button); }
                 return;
