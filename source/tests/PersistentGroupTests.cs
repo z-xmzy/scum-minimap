@@ -42,6 +42,7 @@ class PersistentGroupTests {
         string root=Path.Combine(parent,"MiniMap-groups-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         string ownerFolder=Path.Combine(root,"owner"),memberFolder=Path.Combine(root,"member");
         RelayGroupStore owner=null,member=null,outside=null;
+        AppDomain.CurrentDomain.UnhandledException+=(s,e)=> { var error=e.ExceptionObject as Exception;Console.WriteLine("FAIL: "+(error==null?"?":error.Message));Environment.Exit(1); };
         try {
             owner=new RelayGroupStore(ownerFolder,address,port,certificate);member=new RelayGroupStore(memberFolder,address,port,certificate);
             outside=new RelayGroupStore(Path.Combine(root,"outside"),address,port,certificate);
@@ -101,7 +102,7 @@ class PersistentGroupTests {
             squad.Session.UpdateMarkers(owner.MarkersFor(squad.Session,new[]{mark}));
             string checkpoint=Path.Combine(memberFolder,"private-squad-command.dat");
             Await(()=> {
-                member.ApplySquadCommands();return member.DisplayName=="Rescue scout"&&member.MemberColorSeed=="12ab45ef"&&File.Exists(checkpoint)&&File.ReadAllText(checkpoint)==full[1].Id;
+                member.ApplySquadCommands();return member.DisplayName=="Rescue scout"&&member.MemberColorSeed=="12ab45ef"&&File.Exists(checkpoint)&&File.ReadAllText(checkpoint)==joined.Id+" "+full[1].Id;
             },"Captain command round-trips through publications and durably changes the member name and colour");
             Await(()=>joined.Session!=memberSession&&joined.Session.Ready&&owner.ReadMembers(squad).Items.Any(m=>m.Id==token&&m.Name=="Rescue scout"&&m.PeerId==joined.Session.LocalId),"A changed colour refreshes the encrypted relay hello");
             Await(()=> { var current=owner.SquadMembers();return current.Length==2&&current.Any(m=>m.MemberId==token&&!m.Pending&&m.Name=="Rescue scout"&&m.ColorSeed=="12ab45ef"); },"Matching live publication clears pending and the replaced transport has no extra row");

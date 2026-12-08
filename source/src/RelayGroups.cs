@@ -11,6 +11,9 @@ namespace ScumMiniMap {
     internal sealed class RelayStorageException:IOException { internal RelayStorageException(Exception error):base("Private group storage failed",error) {} }
     internal sealed class RelayGroupLimitException:InvalidOperationException {}
     internal sealed class SquadAlreadyJoinedException:InvalidOperationException {}
+    // The relay accepted TLS and the request, then closed without answering: the squad
+    // was disbanded or its code was changed (a network failure never gets that far).
+    internal sealed class RelayRejectedException:IOException {}
     internal sealed class SquadRosterMember {
         internal string MemberId,PeerKey,Name,ColorSeed;internal bool IsOwner,IsSelf,Online,Pending;
     }
@@ -26,6 +29,14 @@ namespace ScumMiniMap {
         internal sealed class PendingProfile { internal string Name,Seed;internal DateTime Time; }
         internal readonly Dictionary<string,PendingProfile> Profiles=new Dictionary<string,PendingProfile>(StringComparer.OrdinalIgnoreCase);
         internal string[] Kicked=new string[0];
+        // Kicked without the block list: hidden and repeatedly told to leave only until they are offline.
+        internal readonly Dictionary<string,DateTime> TempKicks=new Dictionary<string,DateTime>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string,string> TempKickPeers=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        // Last live name seen per member, with the relay label it replaced. A name changed without
+        // reconnecting never reaches the relay, so an offline member would otherwise fall back to the old one.
+        internal sealed class KnownName { internal string Name,Relay; }
+        internal readonly Dictionary<string,KnownName> KnownNames=new Dictionary<string,KnownName>(StringComparer.OrdinalIgnoreCase);
+        internal int Rejections;internal DateTime NextProbeAt;
         internal readonly Dictionary<string,DateTime> NextKick=new Dictionary<string,DateTime>(StringComparer.OrdinalIgnoreCase);
         internal SharedMapMarker[] MapMarkers=new SharedMapMarker[0];
         internal string Code { get { return "MM1-"+Id+"-"+Key.TrimEnd('=').Replace('+','-').Replace('/','_'); } }
@@ -47,17 +58,20 @@ namespace ScumMiniMap {
         }
     }
     internal sealed class RelayGroupStore:IDisposable {
-        readonly object gate=new object(),operations=new object();readonly string file,address,certificate,hideFile,commandFile,kickedFile,colorFile;readonly int port;
+        readonly object gate=new object(),operations=new object();readonly string file,address,certificate,hideFile,commandFile,kickedFile,tempKickFile,colorFile,namesFile;readonly int port;
         readonly Random retryRandom=new Random();readonly Action<string,byte[]> persist;readonly Timer maintenance;
         int nameRevision,savedNameRevision;bool nameSaveWorker;DateTime nextNameSave;volatile string persistenceError;
-        bool hidePosition,commandWorker;string lastCommand;DateTime nextCommandAttempt;
+        bool hidePosition,commandWorker;string lastCommand,lastCommandGroup;DateTime nextCommandAttempt;
+        int namesRevision,savedNamesRevision;
         ulong commandRevision=(ulong)DateTime.UtcNow.Ticks;
         internal string PersistenceError { get { return persistenceError; } }
         readonly List<RelayMembership> groups=new List<RelayMembership>();bool disposed;
         internal volatile string DisplayName;
         internal volatile string MemberColorSeed;
         internal volatile string KickedFrom;
-        internal void ClearKickedNotice() { KickedFrom=null; }
+        // Set when this member left automatically because the captain disbanded the squad (or changed its code).
+        internal volatile string DisbandedFrom;
+        internal void ClearKickedNotice() { KickedFrom=null;DisbandedFrom=null; }
         internal RelayMembership Current { get { lock(gate)return groups.FirstOrDefault(g=>g.AutoConnect||g.Pending!=""); } }
         internal bool HidePosition { get { lock(gate)return hidePosition; } }
         internal void SetHidePosition(bool hide) {
@@ -72,6 +86,52 @@ namespace ScumMiniMap {
         static string ReadSetting(string path,int length) {
             var info=new FileInfo(path);if(!info.Exists||info.Length!=length)return "";
             return Encoding.ASCII.GetString(File.ReadAllBytes(path));
+        }
+        // Checkpoint of the last applied captain command: "<squad id> <command id>". A bare command id
+        // (2.8.2/2.8.3) belongs to whichever squad was active when it was written.
+        void ReadCommandCheckpoint() {
+            lastCommand="";lastCommandGroup=null;
+            try {
+                var info=new FileInfo(commandFile);if(!info.Exists||info.Length>256)return;
+                string text=Encoding.ASCII.GetString(File.ReadAllBytes(commandFile));
+                if(text.Length==64&&ValidCommandId(text)) { lastCommand=text;return; }
+                if(text.Length==97&&text[32]==' '&&Hex(text.Substring(0,32),32)&&ValidCommandId(text.Substring(33))) { lastCommandGroup=text.Substring(0,32).ToLowerInvariant();lastCommand=text.Substring(33); }
+            }catch(IOException) { }catch(UnauthorizedAccessException) { }
+        }
+        void LoadKnownNames(RelayMembership group) {
+            try {
+                var info=new FileInfo(namesFile);if(!info.Exists||info.Length>65536)return;
+                var lines=Encoding.UTF8.GetString(Protect(File.ReadAllBytes(namesFile),false)).Split('\n');
+                if(lines.Length<1||lines[0]!=group.Id)return;
+                foreach(string line in lines.Skip(1)) {
+                    var fields=line.Split('\t');if(fields.Length!=3||!Hex(fields[0],64))continue;
+                    string name=Text(fields[1]),relay=Text(fields[2]);if(name.Length<1||name.Length>32||name.Any(char.IsControl)||group.KnownNames.Count>=64)continue;
+                    group.KnownNames[fields[0].ToLowerInvariant()]=new RelayMembership.KnownName { Name=name,Relay=relay };
+                }
+            }catch { /* A damaged cache only loses remembered names. */ }
+        }
+        void SaveKnownNames() {
+            string text;int revision;
+            lock(gate) {
+                if(disposed||namesRevision==savedNamesRevision)return;var group=Current;revision=namesRevision;
+                if(group==null) { savedNamesRevision=revision;return; }
+                text=group.Id+string.Concat(group.KnownNames.Select(pair=>"\n"+pair.Key+"\t"+Base(pair.Value.Name)+"\t"+Base(pair.Value.Relay)));
+            }
+            try { persist(namesFile,Protect(Encoding.UTF8.GetBytes(text),true));lock(gate)savedNamesRevision=revision; }
+            catch(Exception error) { persistenceError=error.Message; }
+        }
+        // Name to show for a roster member: the live publication when online, else the last live
+        // name this client saw, as long as the relay still holds the label that name replaced.
+        string MemberName(RelayMembership group,Member member,PrivatePositions.Peer peer) {
+            RelayMembership.KnownName known;bool have=group.KnownNames.TryGetValue(member.Id,out known);
+            if(peer!=null&&member.PeerId!=null&&peer.Id==member.PeerId) {
+                if(peer.Name!=member.Name) {
+                    if(!have||known.Name!=peer.Name||known.Relay!=member.Name) { if(!have&&group.KnownNames.Count>=64)return peer.Name;group.KnownNames[member.Id]=new RelayMembership.KnownName { Name=peer.Name,Relay=member.Name };namesRevision++; }
+                }else if(have) { group.KnownNames.Remove(member.Id);namesRevision++; }
+                return peer.Name;
+            }
+            if(peer!=null)return peer.Name;
+            return have&&known.Relay==member.Name?known.Name:member.Name;
         }
         void ReopenActive() {
             lock(gate) {
@@ -99,9 +159,9 @@ namespace ScumMiniMap {
         internal RelayGroupStore(string directory,string address=null,int port=0,string certificate=null,Action<string,byte[]> persist=null) {
             this.persist=persist??WriteProtectedFile;
             file=Path.Combine(directory,"private-groups.dat");this.address=address??DirectPositions.RelayAddress;this.port=port==0?DirectPositions.RelayPort:port;this.certificate=certificate??DirectPositions.RelayCertificate;
-            hideFile=Path.Combine(directory,"private-squad-hide.dat");commandFile=Path.Combine(directory,"private-squad-command.dat");kickedFile=Path.Combine(directory,"private-squad-kicked.dat");
-            hidePosition=ReadSetting(hideFile,1)=="1";lastCommand=ReadSetting(commandFile,64);
-            if(!ValidCommandId(lastCommand))lastCommand="";
+            hideFile=Path.Combine(directory,"private-squad-hide.dat");commandFile=Path.Combine(directory,"private-squad-command.dat");kickedFile=Path.Combine(directory,"private-squad-kicked.dat");tempKickFile=Path.Combine(directory,"private-squad-tempkick.dat");
+            hidePosition=ReadSetting(hideFile,1)=="1";ReadCommandCheckpoint();
+            namesFile=Path.Combine(directory,"private-squad-names.dat");
             colorFile=Path.Combine(directory,"private-member-color.dat");
             if(File.Exists(colorFile)) {
                 if(new FileInfo(colorFile).Length>4096)throw new InvalidDataException();
@@ -123,14 +183,21 @@ namespace ScumMiniMap {
                 if(version3) { if(!Hex(fields[6],64)||fields[7]!="0"&&fields[7]!="1")throw new InvalidDataException();group.MemberToken=fields[6];group.AutoConnect=fields[7]=="1"; }
                 if(group.Name.Length>48||group.Name.Any(char.IsControl)||group.NameStamp!=""&&(group.NameStamp.Length!=64||!group.NameStamp.All(Uri.IsHexDigit)||!group.NameStamp.StartsWith("4752504E",StringComparison.Ordinal)))throw new InvalidDataException();
                 if(fields[version2?5:4]!="1"||group.Owner.Length!=0&&!Hex(group.Owner,64)||group.Pending!=""&&group.Pending!="CREATE"&&group.Pending!="ROTATE"&&group.Pending!="DELETE"||groups.Any(g=>g.Id==group.Id)||groups.Count>=16)throw new InvalidDataException();groups.Add(group);
-                if(group.IsOwner) { group.Kicked=ParseKicked(ReadKickedText(),group.Id);RestoreKicks(group); }
+                if(group.IsOwner) {
+                    group.Kicked=ParseKicked(ReadKickedText(kickedFile),group.Id);
+                    // A kick without the block list survives a restart until the member is seen online once.
+                    foreach(string id in ParseKicked(ReadKickedText(tempKickFile),group.Id))if(!group.Kicked.Contains(id))group.TempKicks[id]=DateTime.MaxValue;
+                    RestoreKicks(group);
+                }
             }
             var extra=groups.Where(g=>g.AutoConnect).Skip(1).ToArray();
             if(extra.Length!=0) {
                 foreach(var group in extra)group.AutoConnect=false;
                 try { Save(); }catch(RelayStorageException error) { persistenceError=error.Message; }
             }
-            var current=Current;if(current!=null&&current.AutoConnect&&current.Pending=="")OpenSession(current);
+            var current=Current;
+            if(current!=null) { if(lastCommandGroup==null)lastCommandGroup=current.Id;LoadKnownNames(current); }
+            if(current!=null&&current.AutoConnect&&current.Pending=="")OpenSession(current);
             maintenance=new Timer(Maintain,null,500,500);
         }
         static string Text(string value) { return new UTF8Encoding(false,true).GetString(Convert.FromBase64String(value)); }
@@ -154,8 +221,8 @@ namespace ScumMiniMap {
             string temp=file+".tmp";using(var stream=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)) { stream.Write(encrypted,0,encrypted.Length);stream.Flush(true); }
             if(File.Exists(file))File.Replace(temp,file,null);else File.Move(temp,file);
         }
-        string ReadKickedText() {
-            try { return File.ReadAllText(kickedFile,Encoding.ASCII); }
+        string ReadKickedText(string path) {
+            try { return File.ReadAllText(path,Encoding.ASCII); }
             catch(FileNotFoundException) { return ""; }
             catch(DirectoryNotFoundException) { return ""; }
             catch(Exception error) { throw new RelayStorageException(error); }
@@ -171,11 +238,24 @@ namespace ScumMiniMap {
             }
             return ids.ToArray();
         }
-        void PersistKicked(string squadId,string[] ids) {
-            string text=ReadKickedText();
+        void PersistKicked(string squadId,string[] ids) { PersistKicked(kickedFile,squadId,ids); }
+        void PersistKicked(string path,string squadId,string[] ids) {
+            string text=ReadKickedText(path);
             var other=text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Where(line=>!line.StartsWith(squadId+" ",StringComparison.OrdinalIgnoreCase));
             string result=string.Join("\n",other.Concat(ids.Select(id=>squadId+" "+id)))+"\n";
-            try { persist(kickedFile,Encoding.ASCII.GetBytes(result)); }catch(Exception error) { throw new RelayStorageException(error); }
+            try { persist(path,Encoding.ASCII.GetBytes(result)); }catch(Exception error) { throw new RelayStorageException(error); }
+        }
+        readonly object tempKickWrite=new object();int tempKickRevision,savedTempKickRevision;
+        // Writes the kicks still waiting for an offline member. One already delivered is not kept: after a captain
+        // restart it would kick a member who has since rejoined with the code. A failure only loses them across a restart.
+        void SaveTempKicks(RelayMembership group) {
+            string[] ids;int revision;
+            lock(gate) { if(!group.IsOwner)return;revision=++tempKickRevision;ids=group.TempKicks.Where(p=>p.Value==DateTime.MaxValue).Select(p=>p.Key.ToLowerInvariant()).ToArray(); }
+            lock(tempKickWrite) {
+                if(revision<=savedTempKickRevision)return;
+                try { PersistKicked(tempKickFile,group.Id,ids);savedTempKickRevision=revision; }
+                catch(RelayStorageException error) { persistenceError=error.Message; }
+            }
         }
         // Forget removes the invite. Keep only the kicked client's identity for a subsequent join of this squad.
         string IdentityFile(RelayMembership group) { return Path.Combine(Path.GetDirectoryName(file),"private-squad-identity-"+group.Id+".dat"); }
@@ -239,7 +319,7 @@ namespace ScumMiniMap {
                 bool added=group==null;string previousKey;bool previousAuto;
                 lock(gate) {
                     if(added) { if(groups.Count>=16)throw new RelayGroupLimitException();groups.Add(parsed);group=parsed; }
-                    previousKey=group.Key;previousAuto=group.AutoConnect;group.Key=parsed.Key;group.AutoConnect=true;group.RetryCount=0;
+                    previousKey=group.Key;previousAuto=group.AutoConnect;group.Key=parsed.Key;group.AutoConnect=true;group.RetryCount=0;group.QuickRetries=3;
                 }
                 try { Save(); }catch { lock(gate) { group.Key=previousKey;group.AutoConnect=previousAuto;if(added)groups.Remove(group); }throw; }
                 if(previousKey!=group.Key)CloseMemberManagement(group);
@@ -252,7 +332,7 @@ namespace ScumMiniMap {
                 bool previous;lock(gate) {
                     if(disposed||!groups.Contains(group))throw new InvalidOperationException();
                     var current=Current;if(current!=null&&current!=group)throw new SquadAlreadyJoinedException();
-                    previous=group.AutoConnect;group.AutoConnect=true;group.RetryCount=0;
+                    previous=group.AutoConnect;group.AutoConnect=true;group.RetryCount=0;group.QuickRetries=3;
                 }
                 try { Save(); }catch { lock(gate)group.AutoConnect=previous;throw; }if(group.Pending!="") { Complete(group);return; }
                 lock(gate)OpenSession(group);
@@ -273,19 +353,30 @@ namespace ScumMiniMap {
             }
         }
         internal void LeaveSquad() {
+            RelayMembership notice=null;
+            lock(gate) {
+                var group=Current;
+                if(!disposed&&group!=null&&group.IsOwner&&group.Pending==""&&group.Session!=null&&group.Session.Ready&&!group.Commands.ContainsKey(DisbandKey)) {
+                    group.Commands[DisbandKey]=EncodeSquadDisband(NextRevision(),group.Id);group.Session.UpdateMarkers(MarkersFor(group.Session,group.MapMarkers));notice=group;
+                }
+            }
+            // Members leave on their own when they see the notice; give it a publication cycle or two
+            // (one per second) to reach them before the relay drops everyone.
+            if(notice!=null)Thread.Sleep(2500);
             lock(operations) {
                 var group=Current;if(group==null)return;
                 if(group.IsOwner) { if(group.Pending=="CREATE"||group.Pending=="ROTATE")Complete(group);Delete(group); }
-                else Forget(group);
+                else { string name=DisplayName;Forget(group);AnnounceLeft(group,name); }
             }
         }
         int maintaining;
         void Maintain(object unused) {
             if(Interlocked.Exchange(ref maintaining,1)!=0)return;
             try {
+                SaveKnownNames();
                 // Only the current squad reconnects. The roster request below runs outside the
                 // registry lock: it waits on the network and the UI takes the same lock.
-                RelayMembership group;DirectPositions session;
+                RelayMembership group;DirectPositions session;bool probe=false;
                 if(!Monitor.TryEnter(operations))return;
                 try {
                     lock(gate) {
@@ -293,16 +384,34 @@ namespace ScumMiniMap {
                         if(group.Session!=null&&group.Session.Error!=null&&!group.Session.ReconnectBlocked&&group.RetryAt==DateTime.MaxValue) {
                             double seconds;
                             if(group.QuickRetries>0) { group.QuickRetries--;seconds=1; }
-                            else seconds=Math.Min(30,Math.Pow(2,Math.Min(group.RetryCount++,5)))+retryRandom.NextDouble();
+                            else seconds=Math.Min(15,Math.Pow(2,Math.Min(group.RetryCount++,4)))+retryRandom.NextDouble();
                             group.RetryAt=DateTime.UtcNow.AddSeconds(seconds);
                         }
                         if(group.Session==null||group.Session.Error!=null&&!group.Session.ReconnectBlocked&&DateTime.UtcNow>=group.RetryAt)OpenSession(group);
-                        session=group.Session;if(!session.Ready||session.Error!=null)return;group.RetryCount=group.QuickRetries=0;
-                        if(DateTime.UtcNow<group.NextRosterAt)return;group.NextRosterAt=DateTime.UtcNow.AddSeconds(5);
+                        session=group.Session;
+                        if(!session.Ready||session.Error!=null) {
+                            // A member whose squad was disbanded (or whose code was changed) would otherwise
+                            // retry forever. Ask the relay about the squad itself every few seconds.
+                            if(group.IsOwner||session.Error==null||group.RetryCount<2||DateTime.UtcNow<group.NextProbeAt)return;
+                            group.NextProbeAt=DateTime.UtcNow.AddSeconds(6);probe=true;
+                        }else {
+                            group.RetryCount=group.QuickRetries=0;group.Rejections=0;
+                            if(DateTime.UtcNow<group.NextRosterAt)return;group.NextRosterAt=DateTime.UtcNow.AddSeconds(5);
+                        }
                     }
                 }finally { Monitor.Exit(operations); }
+                if(probe) {
+                    bool gone=false;
+                    try { MemberControl(group,"ROSTER",new string('0',64));lock(gate)group.Rejections=0; }
+                    catch(RelayRejectedException) { lock(gate)gone=++group.Rejections>=3; }
+                    catch { }
+                    // One short connection per probe: do not hold a relay slot while disconnected.
+                    CloseMemberManagement(group);
+                    if(gone)LeaveDisbanded(group,null);
+                    return;
+                }
                 try {
-                    var roster=MemberControl(group,"ROSTER",new string('0',64));var disconnect=new List<string>();
+                    var roster=MemberControl(group,"ROSTER",new string('0',64));var disconnect=new List<string>();bool tempChanged=false,reissued=false;
                     lock(gate) {
                         if(disposed||group.Session!=session||group!=Current)return;
                         var now=DateTime.UtcNow;var live=session.Roster();
@@ -310,19 +419,90 @@ namespace ScumMiniMap {
                         foreach(var item in roster.Items) {
                             var previous=group.Roster.FirstOrDefault(m=>m.Id==item.Id);
                             if(previous!=null&&previous.PeerId!=null&&previous.PeerId!=item.PeerId)group.RetiredPeers.Add(previous.PeerId);
-                            if(!group.IsOwner||!item.Online||!group.Kicked.Contains(item.Id,StringComparer.OrdinalIgnoreCase))continue;
+                            if(!group.IsOwner||!item.Online||!IsKicked(group,item.Id))continue;
                             DateTime due;group.NextKick.TryGetValue(item.Id,out due);
                             if(previous==null||!previous.Online||previous.PeerId!=item.PeerId||due==DateTime.MinValue) {
+                                // A blocked member back on a new connection gets a fresh kick: clients skip one they already obeyed.
+                                if(group.Kicked.Contains(item.Id,StringComparer.OrdinalIgnoreCase)&&(previous==null||previous.PeerId!=item.PeerId)) {
+                                    group.Commands[item.Id]=EncodeSquadKick(NextRevision(),item.Id);reissued=true;
+                                }
                                 // Give a new transport time to receive a full marker publication.
                                 var grace=now.AddSeconds(6);if(due<grace)group.NextKick[item.Id]=grace;continue;
                             }
                             if(now>=due) { group.NextKick[item.Id]=now.AddSeconds(10);disconnect.Add(item.Id); }
                         }
+                        // A kick without the block list ends once the member has left (their client re-registers
+                        // as "left") or is back on a new connection, so they can rejoin later. Older clients
+                        // never re-register; they are shown again (offline) after a minute.
+                        foreach(var pair in group.TempKicks.ToArray()) {
+                            var item=roster.Items.FirstOrDefault(m=>string.Equals(m.Id,pair.Key,StringComparison.OrdinalIgnoreCase));
+                            if(pair.Value==DateTime.MaxValue) {
+                                // Kicked while offline: wait until they connect (and receive the kick), or until they left on their own.
+                                // Already gone (they obeyed before this roster saw them online): any later connection is a rejoin.
+                                if(item!=null&&item.Left) { group.TempKicks[pair.Key]=now.AddSeconds(10);group.TempKickPeers[pair.Key]="";tempChanged=true; }
+                                else if(item!=null&&item.Online&&item.PeerId!=null) { group.TempKicks[pair.Key]=now.AddSeconds(60);group.TempKickPeers[pair.Key]=item.PeerId;tempChanged=true; }
+                                continue;
+                            }
+                            string kickedPeer;group.TempKickPeers.TryGetValue(pair.Key,out kickedPeer);
+                            bool back=item!=null&&item.Online&&item.PeerId!=null&&kickedPeer!=null&&item.PeerId!=kickedPeer;
+                            if(back||now>=pair.Value) {
+                                group.TempKicks.Remove(pair.Key);group.TempKickPeers.Remove(pair.Key);group.Commands.Remove(pair.Key);group.NextKick.Remove(pair.Key);tempChanged=true;
+                                if(kickedPeer!=null&&live.Any(p=>p.Id==kickedPeer))group.RetiredPeers.Add(kickedPeer);
+                            }
+                            // Gone: keep publishing the kick a little longer, until the other members' own
+                            // roster refresh (every 5 s) has seen the "left" label too.
+                            else if(item!=null&&item.Left) {
+                                if(pair.Value>now.AddSeconds(10))group.TempKicks[pair.Key]=now.AddSeconds(10);
+                                // The kicked connection has closed (the relay takes the "left" label only then).
+                                group.TempKickPeers[pair.Key]="";
+                            }
+                            else if(item==null&&pair.Value>now.AddSeconds(10))group.TempKicks[pair.Key]=now.AddSeconds(10);
+                        }
                         group.Roster=roster.Items;
+                        if(reissued)session.UpdateMarkers(MarkersFor(session,group.MapMarkers));
                     }
+                    if(tempChanged)SaveTempKicks(group);
                     foreach(string id in disconnect)try { DisconnectMember(group,id); }catch { }
                 }catch { /* Keep the last roster until the relay is available. */ }
             }finally { Interlocked.Exchange(ref maintaining,0); }
+        }
+        // The squad no longer exists for this member: forget it and leave a notice for the squad page.
+        void LeaveDisbanded(RelayMembership group,DirectPositions session) {
+            lock(operations) {
+                string label;
+                lock(gate) { if(disposed||Current!=group||group.IsOwner||group.Pending!=""||session!=null&&group.Session!=session)return;label=group.Label; }
+                Forget(group);DisbandedFrom=label;KickedFrom=null;
+            }
+        }
+        const string LeftLabel="member-left-v1:",DisbandKey="disband";
+        // Leaving keeps this member's entry in the relay's saved roster. Re-register it once with a
+        // "left" label so every client hides it while it is offline (it shows again if they rejoin).
+        void AnnounceLeft(RelayMembership group,string name) {
+            string id=group.Id,key=group.Key,token=group.MemberToken,relayAddress=address,pin=certificate;int relayPort=port;
+            Task.Run(()=> {
+                for(int attempt=0;attempt<5;attempt++) {
+                    // The relay refuses a second connection with the same member token until the old one has closed.
+                    Thread.Sleep(attempt==0?300:1500);
+                    // Back in the same squad already: a late "left" label would hide the new connection.
+                    lock(gate)if(disposed||groups.Any(g=>g.Id==id&&string.Equals(g.MemberToken,token,StringComparison.OrdinalIgnoreCase)))return;
+                    try { if(SendLeft(relayAddress,relayPort,pin,id,key,token,name))return; }catch { }
+                }
+            });
+        }
+        static bool SendLeft(string relayAddress,int relayPort,string pin,string id,string key,string token,string name) {
+            using(var client=new System.Net.Sockets.TcpClient()) {
+                if(!client.ConnectAsync(relayAddress,relayPort).Wait(5000))return false;client.ReceiveTimeout=client.SendTimeout=5000;
+                using(var stream=new System.Net.Security.SslStream(client.GetStream(),false,(sender,cert,chain,errors)=> {
+                    if(cert==null)return false;using(var sha=SHA256.Create())return string.Equals(BitConverter.ToString(sha.ComputeHash(cert.GetRawCertData())).Replace("-",""),pin,StringComparison.OrdinalIgnoreCase);
+                })) {
+                    stream.AuthenticateAsClient("minimap-relay",null,System.Security.Authentication.SslProtocols.Tls12,false);
+                    byte[] secret=Convert.FromBase64String(key);
+                    byte[] hello=Encoding.ASCII.GetBytes("SCUMGROUP4 "+id+" "+DirectPositions.RelayRoom(secret)+" "+token+" "+Convert.ToBase64String(PrivatePositions.Seal(secret,LeftLabel+name))+"\n");
+                    stream.Write(hello,0,hello.Length);Array.Clear(secret,0,secret.Length);
+                    var reply=new byte[3];int read=0;while(read<3) { int count=stream.Read(reply,read,3-read);if(count==0)return false;read+=count; }
+                    return Encoding.ASCII.GetString(reply)=="OK\n";
+                }
+            }
         }
         internal void Rename(RelayMembership group,string name) { lock(operations) { string previous,stamp;lock(gate) { if(disposed||!groups.Contains(group))throw new InvalidOperationException();previous=group.Name;stamp=group.NameStamp;group.Rename(name); }try { Save(); }catch { lock(gate) { group.Name=previous;group.NameStamp=stamp; }throw; } } }
         internal void SynchronizeNames() {
@@ -345,7 +525,7 @@ namespace ScumMiniMap {
         }
         static HashSet<string> KickedPrefixes(RelayMembership group,SharedMapMarker[] markers) {
             var prefixes=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if(group.IsOwner)foreach(string id in group.Kicked)prefixes.Add(id.Substring(0,24));
+            if(group.IsOwner) { foreach(string id in group.Kicked)prefixes.Add(id.Substring(0,24));foreach(string id in group.TempKicks.Keys)prefixes.Add(id.Substring(0,24).ToLowerInvariant()); }
             var captain=group.Roster.FirstOrDefault(m=>m.IsOwner&&m.PeerId!=null);
             if(captain!=null)foreach(var marker in markers) {
                 string prefix,name,seed;bool kick;
@@ -360,6 +540,7 @@ namespace ScumMiniMap {
                 var session=group.Session;bool ready=session!=null&&session.Ready;
                 var live=ready?session.Roster():new PrivatePositions.Peer[0];RefreshRosterFor(group,live);
                 var kicked=KickedPrefixes(group,ready?session.SnapshotMarkers():new SharedMapMarker[0]);var now=DateTime.UtcNow;
+                // A pending edit for an offline member waits for them (its timer restarts below while they are away).
                 foreach(string id in group.Profiles.Where(p=>(now-p.Value.Time).TotalSeconds>=120).Select(p=>p.Key).ToArray())group.Profiles.Remove(id);
                 var rows=new List<SquadRosterMember>();
                 var self=new SquadRosterMember { MemberId=group.MemberToken,IsSelf=true,IsOwner=group.IsOwner,Name=DisplayName,ColorSeed=MemberColorSeed,Online=ready };
@@ -367,10 +548,16 @@ namespace ScumMiniMap {
                 foreach(var member in group.Roster) {
                     if(Excluded(kicked,member.Id))continue;
                     if(string.Equals(member.Id,group.MemberToken,StringComparison.OrdinalIgnoreCase)) { self.IsOwner|=member.IsOwner;continue; }
-                    string id=member.PeerId;var peer=id==null?null:live.FirstOrDefault(p=>p.Id==id);
+                    // Someone who left or was kicked keeps a relay entry. Coming back replaces the "left" label.
+                    // A replaced or kicked connection can linger in live publications for a few seconds.
+                    string id=member.PeerId;var peer=id==null||group.RetiredPeers.Contains(id)?null:live.FirstOrDefault(p=>p.Id==id);
+                    // A late "left" label can land after a quick rejoin; a live publication still shows them.
+                    if(member.Left&&peer==null)continue;
+                    bool online=peer!=null||ready&&member.Online;
                     var row=new SquadRosterMember { MemberId=member.Id,PeerKey=id==null?null:group.Id+":"+StableId(group,id),IsOwner=member.IsOwner,
-                        Name=peer==null?member.Name:peer.Name,ColorSeed=id==null?null:id.Substring(0,8),Online=peer!=null||ready&&member.Online };
+                        Name=MemberName(group,member,peer),ColorSeed=id==null?null:id.Substring(0,8),Online=online };
                     RelayMembership.PendingProfile pending;if(group.Profiles.TryGetValue(member.Id,out pending)) {
+                        if(peer==null)pending.Time=now;
                         if(peer!=null&&member.Online&&(pending.Name==null||pending.Name==peer.Name)&&(pending.Seed==null||string.Equals(pending.Seed,row.ColorSeed,StringComparison.OrdinalIgnoreCase)))group.Profiles.Remove(member.Id);
                         else { row.Pending=true;row.Name=pending.Name??row.Name;row.ColorSeed=pending.Seed??row.ColorSeed; }
                     }
@@ -404,19 +591,29 @@ namespace ScumMiniMap {
         internal static SharedMapMarker EncodeSquadKick(ulong revision,string targetMemberId) {
             var marker=EncodeSquadCommand(revision,targetMemberId,null,null);marker.Name=targetMemberId.Substring(0,24).ToLowerInvariant()+" kick ";return marker;
         }
+        // A disband notice names the squad (first 24 hex of its id) instead of a member. Clients before
+        // 2.8.4 reject the unknown verb, so they simply ignore it.
+        internal static SharedMapMarker EncodeSquadDisband(ulong revision,string squadId) {
+            if(!Hex(squadId,32))throw new ArgumentException();
+            var marker=EncodeSquadCommand(revision,new string('0',64),null,null);marker.Name=squadId.Substring(0,24).ToLowerInvariant()+" disband ";return marker;
+        }
         internal static bool TryParseSquadCommand(SharedMapMarker marker,out string targetPrefix,out string name,out string colorSeed,out bool kick) {
-            targetPrefix=name=colorSeed=null;kick=false;
+            string verb;bool valid=TryParseSquadCommand(marker,out targetPrefix,out name,out colorSeed,out verb)&&verb!="disband";
+            if(!valid)targetPrefix=name=colorSeed=null;kick=valid&&verb=="kick";return valid;
+        }
+        internal static bool TryParseSquadCommand(SharedMapMarker marker,out string targetPrefix,out string name,out string colorSeed,out string verb) {
+            targetPrefix=name=colorSeed=verb=null;
             if(!IsCommandMarker(marker)||!ValidCommandId(marker.Id)||marker.X!=0||marker.Y!=0||marker.Death||marker.Name==null||marker.Name.Length>96)return false;
             string[] parts=marker.Name.Split(new[]{' '},3,StringSplitOptions.None);
             if(parts.Length!=3||!Hex(parts[0],24)||parts[0]!=parts[0].ToLowerInvariant())return false;
-            if(parts[1]=="kick"&&parts[2]=="") { targetPrefix=parts[0];kick=true;return true; }
+            if((parts[1]=="kick"||parts[1]=="disband")&&parts[2]=="") { targetPrefix=parts[0];verb=parts[1];return true; }
             if(parts[1]!="-"&&!Hex(parts[1],8))return false;
             string value=parts[2];if(value.Length>32||value.Any(char.IsControl)||value.Length!=0&&string.IsNullOrWhiteSpace(value))return false;
-            targetPrefix=parts[0];name=value.Length==0?null:value;colorSeed=parts[1]=="-"?null:parts[1].ToLowerInvariant();return true;
+            targetPrefix=parts[0];name=value.Length==0?null:value;colorSeed=parts[1]=="-"?null:parts[1].ToLowerInvariant();verb="profile";return true;
         }
         ulong NextRevision() { return commandRevision=Math.Max(checked(commandRevision+1),(ulong)DateTime.UtcNow.Ticks); }
         void RestoreKicks(RelayMembership group) {
-            foreach(string id in group.Kicked)if(!group.Commands.ContainsKey(id))group.Commands[id]=EncodeSquadKick(NextRevision(),id);
+            foreach(string id in group.Kicked.Concat(group.TempKicks.Keys))if(!group.Commands.ContainsKey(id))group.Commands[id]=EncodeSquadKick(NextRevision(),id);
         }
         internal void SetMemberProfile(string memberId,string name,string colorSeed) {
             lock(operations) {
@@ -430,7 +627,7 @@ namespace ScumMiniMap {
                     if(!self&&!group.Roster.Any(m=>string.Equals(m.Id,memberId,StringComparison.OrdinalIgnoreCase)))throw new ArgumentException();
                     if(name==null&&colorSeed==null)return;
                     if(!self) {
-                        if(group.Kicked.Contains(memberId,StringComparer.OrdinalIgnoreCase))throw new InvalidOperationException();
+                        if(IsKicked(group,memberId))throw new InvalidOperationException();
                         RelayMembership.PendingProfile previous;var now=DateTime.UtcNow;
                         if(group.Profiles.TryGetValue(memberId,out previous)&&(now-previous.Time).TotalSeconds<120) { name=name??previous.Name;colorSeed=colorSeed??previous.Seed; }
                         group.Commands[memberId]=EncodeSquadCommand(NextRevision(),memberId,name,colorSeed);
@@ -440,35 +637,81 @@ namespace ScumMiniMap {
                 SetProfile(name,colorSeed);
             }
         }
-        internal void KickMember(string memberId) {
+        // block=true adds the member to the squad's block list: their client is told to leave every time it
+        // rejoins with the code. block=false only removes them now; they can rejoin with the code later.
+        internal void KickMember(string memberId,bool block=true) {
             lock(operations) {
-                RelayMembership group;string[] next;string peerId;
+                RelayMembership group;string[] next=null;string peerId;
                 lock(gate) {
                     group=Current;if(disposed||group==null||!group.IsOwner||group.Pending!="")throw new InvalidOperationException();
                     if(!Hex(memberId,64))throw new ArgumentException();memberId=memberId.ToLowerInvariant();
                     if(string.Equals(memberId,group.MemberToken,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException();
                     var member=group.Roster.FirstOrDefault(m=>string.Equals(m.Id,memberId,StringComparison.OrdinalIgnoreCase));
-                    if(member==null)throw new ArgumentException();if(group.Kicked.Contains(memberId))return;
-                    peerId=member.PeerId;next=group.Kicked.Skip(Math.Max(0,group.Kicked.Length-31)).Concat(new[]{memberId}).ToArray();
+                    if(member==null)throw new ArgumentException();if(group.Kicked.Contains(memberId)||!block&&group.TempKicks.ContainsKey(memberId))return;
+                    peerId=member.Online?member.PeerId:null;if(block)next=group.Kicked.Skip(Math.Max(0,group.Kicked.Length-31)).Concat(new[]{memberId}).ToArray();
                 }
-                PersistKicked(group.Id,next);
+                if(block)PersistKicked(group.Id,next);
                 lock(gate) {
-                    foreach(string old in group.Kicked.Except(next)) { group.Commands.Remove(old);group.NextKick.Remove(old); }
-                    group.Kicked=next;group.Profiles.Remove(memberId);group.Commands[memberId]=EncodeSquadKick(NextRevision(),memberId);
+                    if(block) {
+                        foreach(string old in group.Kicked.Except(next)) { group.Commands.Remove(old);group.NextKick.Remove(old); }
+                        group.Kicked=next;group.TempKicks.Remove(memberId);group.TempKickPeers.Remove(memberId);
+                    }else {
+                        // Offline: the kick waits for their next connection instead of expiring unseen.
+                        group.TempKicks[memberId]=peerId==null?DateTime.MaxValue:DateTime.UtcNow.AddSeconds(60);
+                        if(peerId!=null)group.TempKickPeers[memberId]=peerId;
+                    }
+                    group.Profiles.Remove(memberId);group.Commands[memberId]=EncodeSquadKick(NextRevision(),memberId);
                     group.NextKick[memberId]=DateTime.MaxValue;
                     if(group.Session!=null)group.Session.UpdateMarkers(MarkersFor(group.Session,group.MapMarkers));
                 }
+                SaveTempKicks(group);if(peerId==null)return;
                 Task.Delay(3000).ContinueWith(task=> {
                     try {
-                        lock(gate)if(disposed||Current!=group||!group.Kicked.Contains(memberId))return;
+                        lock(gate)if(disposed||Current!=group||!IsKicked(group,memberId))return;
                         var roster=MemberControl(group,"ROSTER",new string('0',64));
                         if(roster.Items.Any(m=>m.Online&&m.Id==memberId&&m.PeerId==peerId))DisconnectMember(group,memberId);
                     }catch { }finally {
-                        lock(gate)if(group.Kicked.Contains(memberId))group.NextKick[memberId]=DateTime.UtcNow.AddSeconds(10);
+                        lock(gate)if(IsKicked(group,memberId))group.NextKick[memberId]=DateTime.UtcNow.AddSeconds(10);
                     }
                 },TaskScheduler.Default);
             }
         }
+        internal sealed class KickedMember { internal string MemberId,Name;internal bool Blocked; }
+        // The captain's block list plus kicks still waiting for an offline member, newest first.
+        internal KickedMember[] KickedMembers() {
+            lock(gate) {
+                var group=Current;if(group==null||!group.IsOwner)return new KickedMember[0];
+                var ids=group.Kicked.Reverse().Select(id=>new { Id=id,Blocked=true })
+                    .Concat(group.TempKicks.Where(p=>p.Value==DateTime.MaxValue).Select(p=>new { Id=p.Key.ToLowerInvariant(),Blocked=false }));
+                return ids.Select(entry=> {
+                    var member=group.Roster.FirstOrDefault(m=>string.Equals(m.Id,entry.Id,StringComparison.OrdinalIgnoreCase));
+                    RelayMembership.KnownName known;
+                    string name=group.KnownNames.TryGetValue(entry.Id,out known)&&(member==null||known.Relay==member.Name)?known.Name:member!=null?member.Name:null;
+                    return new KickedMember { MemberId=entry.Id,Name=string.IsNullOrEmpty(name)?"#"+entry.Id.Substring(0,6):name,Blocked=entry.Blocked };
+                }).ToArray();
+            }
+        }
+        // Removes a member from the block list (or cancels a kick still waiting for them); they can rejoin with the code.
+        internal void UnblockMember(string memberId) {
+            if(!Hex(memberId,64))throw new ArgumentException();memberId=memberId.ToLowerInvariant();
+            lock(operations) {
+                RelayMembership group;string[] next;bool blocked;
+                lock(gate) {
+                    group=Current;if(disposed||group==null||!group.IsOwner||group.Pending!="")throw new InvalidOperationException();
+                    blocked=group.Kicked.Contains(memberId,StringComparer.OrdinalIgnoreCase);
+                    next=group.Kicked.Where(id=>!string.Equals(id,memberId,StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if(!blocked&&!group.TempKicks.ContainsKey(memberId))return;
+                }
+                if(blocked)PersistKicked(group.Id,next);
+                lock(gate) {
+                    group.Kicked=next;group.TempKicks.Remove(memberId);group.TempKickPeers.Remove(memberId);
+                    group.Commands.Remove(memberId);group.NextKick.Remove(memberId);
+                    if(group.Session!=null)group.Session.UpdateMarkers(MarkersFor(group.Session,group.MapMarkers));
+                }
+                SaveTempKicks(group);
+            }
+        }
+        static bool IsKicked(RelayMembership group,string memberId) { return group.Kicked.Contains(memberId,StringComparer.OrdinalIgnoreCase)||group.TempKicks.ContainsKey(memberId); }
         internal void ApplySquadCommands() {
             if(!Monitor.TryEnter(gate))return;
             try {
@@ -481,20 +724,30 @@ namespace ScumMiniMap {
         }
         void ApplyLatestCommand(RelayMembership group,DirectPositions session,string captainId) {
             try {
-                string target=group.MemberToken.Substring(0,24).ToLowerInvariant(),best,name=null,color=null;bool kicked=false;
-                lock(gate)best=lastCommand;
+                string target=group.MemberToken.Substring(0,24).ToLowerInvariant(),squad=group.Id.Substring(0,24),start,best,name=null,color=null,kick=null;bool disbanded=false;
+                // Command revisions come from the captain's clock, so a checkpoint only applies to its own squad.
+                lock(gate)start=best=lastCommandGroup==group.Id?lastCommand:"";
                 foreach(var marker in session.SnapshotMarkers()) {
-                    string prefix,value,seed;bool kick;
-                    if(marker.OwnerId!=captainId||!TryParseSquadCommand(marker,out prefix,out value,out seed,out kick)||prefix!=target)continue;
-                    if(kick) { kicked=true;break; }
+                    string prefix,value,seed,verb;
+                    if(marker.OwnerId!=captainId||!TryParseSquadCommand(marker,out prefix,out value,out seed,out verb))continue;
+                    if(verb=="disband") { if(prefix==squad) { disbanded=true;break; }continue; }
+                    if(prefix!=target)continue;
+                    // A kick this client already obeyed can still be published for a few seconds after it rejoins.
+                    if(verb=="kick") { if(string.CompareOrdinal(marker.Id,start)>0)kick=marker.Id;continue; }
                     if(string.CompareOrdinal(marker.Id,best)>0) { best=marker.Id;name=value;color=seed; }
                 }
-                lock(gate)if(!kicked&&best==lastCommand)return;
+                bool kicked=kick!=null;if(kicked) { best=kick;name=color=null; }
+                if(!kicked&&!disbanded&&best==start)return;
                 lock(operations) {
                     lock(gate)if(disposed||Current!=group||group.Session!=session||group.IsOwner||!group.Roster.Any(m=>m.IsOwner&&m.PeerId==captainId))return;
-                    if(kicked) { string label=group.Label;RememberIdentity(group);LeaveSquad();KickedFrom=label;return; }
+                    if(disbanded) { LeaveDisbanded(group,session);return; }
+                    if(kicked) {
+                        string label=group.Label;RememberIdentity(group);
+                        try { persist(commandFile,Encoding.ASCII.GetBytes(group.Id+" "+kick));lock(gate) { lastCommand=kick;lastCommandGroup=group.Id; } }catch { }
+                        LeaveSquad();KickedFrom=label;DisbandedFrom=null;return;
+                    }
                     SetProfile(name,color);
-                    persist(commandFile,Encoding.ASCII.GetBytes(best));lock(gate)lastCommand=best;
+                    persist(commandFile,Encoding.ASCII.GetBytes(group.Id+" "+best));lock(gate) { lastCommand=best;lastCommandGroup=group.Id; }
                 }
             }catch(Exception error) { lock(gate) { persistenceError=error.Message;nextCommandAttempt=DateTime.UtcNow.AddSeconds(2); } }
             finally { lock(gate)commandWorker=false; }
@@ -505,7 +758,7 @@ namespace ScumMiniMap {
                 if(session!=null&&group!=null&&group.Session==session) {
                     if(group.IsOwner) {
                         group.MapMarkers=markers??new SharedMapMarker[0];RestoreKicks(group);
-                        result=group.Commands.OrderByDescending(pair=>group.Kicked.Contains(pair.Key,StringComparer.OrdinalIgnoreCase)).ThenByDescending(pair=>pair.Value.Id,StringComparer.Ordinal).Select(pair=>pair.Value.Copy()).Concat(result);
+                        result=group.Commands.OrderByDescending(pair=>pair.Key==DisbandKey).ThenByDescending(pair=>IsKicked(group,pair.Key)).ThenByDescending(pair=>pair.Value.Id,StringComparer.Ordinal).Select(pair=>pair.Value.Copy()).Concat(result);
                     }
                     if(group.NameStamp!="")result=new[]{new SharedMapMarker { Id=group.NameStamp,Name=group.Name,X=0,Y=0 }}.Concat(result);
                 }
@@ -549,7 +802,7 @@ namespace ScumMiniMap {
             }
         }
         internal sealed class Member {
-            internal string Id,Name,PeerId;internal bool IsOwner,Online=true;
+            internal string Id,Name,PeerId;internal bool IsOwner,Online=true,Left;
         }
         internal sealed class Members {
             internal Member[] Items;
@@ -572,9 +825,9 @@ namespace ScumMiniMap {
             lock(memberRequests) {
                 lock(gate)if(disposed||!groups.Contains(group)||action!="ROSTER"&&!group.IsOwner||group.Pending!=""||id==null||id.Length!=64||!id.All(Uri.IsHexDigit))throw new InvalidOperationException();
                 try {
-                    MemberLink link;
+                    MemberLink link;bool fresh=false;
                     if(!memberLinks.TryGetValue(group.Id,out link)) {
-                        link=new MemberLink();
+                        link=new MemberLink();fresh=true;
                         try {
                             lock(gate) { if(disposed)throw new ObjectDisposedException("RelayGroupStore");memberLinks[group.Id]=link; }
                             if(!link.Client.ConnectAsync(address,port).Wait(5000))throw new TimeoutException();link.Client.ReceiveTimeout=link.Client.SendTimeout=5000;
@@ -587,21 +840,29 @@ namespace ScumMiniMap {
                     }
                     var stream=link.Stream;
                     byte[] request=Encoding.ASCII.GetBytes((action=="ROSTER"?"SCUMROSTER3 "+group.Id+" "+DirectPositions.RelayRoom(Convert.FromBase64String(group.Key)):"SCUMMEMBERS2 "+action+" "+group.Id+" "+DirectPositions.RelayRoom(Convert.FromBase64String(group.Key))+" "+group.Owner+" "+id.ToLowerInvariant())+"\n");stream.Write(request,0,request.Length);Array.Clear(request,0,request.Length);
-                    string response=ReadLine(stream);
+                    string response;
+                    try { response=ReadLine(stream); }
+                    catch(Exception error) {
+                        var socket=error.InnerException as System.Net.Sockets.SocketException;
+                        if(fresh&&(error is EndOfStreamException||socket!=null&&socket.SocketErrorCode==System.Net.Sockets.SocketError.ConnectionReset))throw new RelayRejectedException();
+                        throw;
+                    }
                     if(action!="LIST"&&action!="ROSTER") { if(response!="OK")throw new IOException();return null; }
                     if(response!="OK")throw new IOException();var members=new List<Member>();
                     while(true) {
                         string row=ReadLine(stream);if(row=="END")break;if(members.Count>=(action=="ROSTER"?64:9))throw new InvalidDataException();var parts=row.Split(' ');
                         bool roster=action=="ROSTER";if(parts.Length!=(roster?4:3)||roster&&parts[2]!="0"&&parts[2]!="1"||!Hex(parts[0],64)||(parts[1]!="0"&&parts[1]!="1"))throw new InvalidDataException();
                         string label=Localization.Get("GroupOlderClient")+" · "+parts[0].Substring(0,8);
-                        string encrypted=parts[roster?3:2],peerId=null;
+                        string encrypted=parts[roster?3:2],peerId=null;bool left=false;
                         if(encrypted!="-")try {
                             string decoded=PrivatePositions.Open(Convert.FromBase64String(group.Key),Convert.FromBase64String(encrypted));
                             if(decoded.StartsWith("member-name-v2:",StringComparison.Ordinal)) { peerId=decoded.Substring(15,32);if(!Hex(peerId,32)||decoded[47]!=':')throw new InvalidDataException();decoded=decoded.Substring(48); }
-                            else if(decoded.StartsWith("member-name-v1:",StringComparison.Ordinal))decoded=decoded.Substring(15);else throw new InvalidDataException();
+                            else if(decoded.StartsWith("member-name-v1:",StringComparison.Ordinal))decoded=decoded.Substring(15);
+                            else if(decoded.StartsWith(LeftLabel,StringComparison.Ordinal)) { decoded=decoded.Substring(LeftLabel.Length);left=true; }
+                            else throw new InvalidDataException();
                             ValidateName(decoded);label=decoded;
-                        }catch { label=Localization.Get("PrivateGroupSurvivor")+" · "+parts[0].Substring(0,8);peerId=null; }
-                        members.Add(new Member { Id=parts[0],Name=label,PeerId=peerId,IsOwner=parts[1]=="1",Online=!roster||parts[2]=="1" });
+                        }catch { label=Localization.Get("PrivateGroupSurvivor")+" · "+parts[0].Substring(0,8);peerId=null;left=false; }
+                        members.Add(new Member { Id=parts[0],Name=label,PeerId=peerId,IsOwner=parts[1]=="1",Online=!roster||parts[2]=="1",Left=left });
                     }
                     return new Members { Items=members.ToArray() };
                 }catch { CloseMemberManagement(group);throw; }
@@ -624,7 +885,7 @@ namespace ScumMiniMap {
                 var kicked=KickedPrefixes(g,g.Session.SnapshotMarkers());
                 var live=(positionsOnly?g.Session.Snapshot():g.Session.Roster()).Where(p=>!g.RetiredPeers.Contains(p.Id)&&!g.Roster.Any(m=>m.PeerId==p.Id&&(!m.Online||Excluded(kicked,m.Id)))).ToArray();
                 RefreshRosterFor(g,live);
-                var offline=positionsOnly?new PrivatePositions.Peer[0]:g.Roster.Where(m=>m.Id!=g.MemberToken&&!Excluded(kicked,m.Id)&&m.PeerId!=null&&!live.Any(p=>p.Id==m.PeerId)).Select(m=>new PrivatePositions.Peer { Id=m.PeerId,Name=m.Name,Updated=DateTime.MinValue,Online=m.Online&&g.Session.Ready }).ToArray();
+                var offline=positionsOnly?new PrivatePositions.Peer[0]:g.Roster.Where(m=>m.Id!=g.MemberToken&&!Excluded(kicked,m.Id)&&m.PeerId!=null&&!m.Left&&!live.Any(p=>p.Id==m.PeerId)).Select(m=>new PrivatePositions.Peer { Id=m.PeerId,Name=MemberName(g,m,null),Updated=DateTime.MinValue,Online=m.Online&&g.Session.Ready }).ToArray();
                 return live.Concat(offline).Select(p=>new PrivatePositions.Peer { Id=g.Id+":"+StableId(g,p.Id),Name=p.Name,Position=p.Position,Updated=p.Updated,Online=p.Online });
             }).ToArray();
         }

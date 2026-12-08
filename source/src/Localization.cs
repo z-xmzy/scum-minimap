@@ -207,7 +207,15 @@ namespace ScumMiniMap {
             var catalogues=new[]{StringsEn,StringsEsAr,StringsFr,StringsDe,StringsNl,StringsRu,StringsZh,StringsTr,StringsAr,StringsPt,StringsKo,StringsPl,StringsPtPt,StringsTh,StringsZhTw,StringsJa,StringsCs,StringsIt,StringsUk,StringsFi,StringsLt,StringsSw};
             string[][] entries={
                 new[]{"SquadKick","Kick from squad","踢出小队","踢出小隊"},
-                new[]{"SquadKickConfirm","Kick {0} from the squad? They are disconnected right away, and joining again with the squad code kicks them again.","把 {0} 踢出小队？对方会马上断开，之后再用小队码加入也会被自动踢出。","把 {0} 踢出小隊？對方會馬上斷線，之後再用小隊碼加入也會被自動踢出。"},
+                new[]{"SquadKickConfirm","Kick {0} from the squad? If they are online they leave right away; if offline, when they next connect.","把 {0} 踢出小队？对方在线会马上退出，离线的话下次上线时退出。","把 {0} 踢出小隊？對方在線會馬上退出，離線的話下次上線時退出。"},
+                new[]{"SquadKickBlock","Also block them","同时拉黑","同時封鎖"},
+                new[]{"SquadKickBlockHelp","Blocked members are removed again every time they rejoin with the squad code. Without this, they can rejoin later.","拉黑后对方再用小队码加入也会被自动踢出；不勾选的话，对方之后还能用小队码重新加入。","封鎖後對方再用小隊碼加入也會被自動踢出；不勾選的話，對方之後還能用小隊碼重新加入。"},
+                new[]{"SquadKickedTitle","Kicked members","已踢出 / 拉黑","已踢出 / 封鎖"},
+                new[]{"SquadBlockedState","Blocked: removed again whenever they rejoin","已拉黑：再用小队码加入会被自动踢出","已封鎖：再用小隊碼加入會被自動踢出"},
+                new[]{"SquadKickWaiting","Offline: will be removed when they next connect","离线中：对方下次上线时踢出","離線中：對方下次上線時踢出"},
+                new[]{"SquadUnblock","Unblock","取消拉黑","取消封鎖"},
+                new[]{"SquadCancelKick","Cancel kick","取消踢出","取消踢出"},
+                new[]{"SquadDisbandedNotice","The squad {0} was disbanded or its code was changed, so you left it.","小队「{0}」已解散或已更换小队码，你已自动退出。","小隊「{0}」已解散或已更換小隊碼，你已自動退出。"},
                 new[]{"SquadKickedNotice","The captain removed you from the squad {0}.","你已被队长移出小队「{0}」。","你已被隊長移出小隊「{0}」。"},
                 new[]{"SquadPending","Waiting for the member to apply…","等待对方生效…","等待對方生效…"},
                 new[]{"SquadJoin","Join a squad","加入小队","加入小隊"},

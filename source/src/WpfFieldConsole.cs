@@ -1508,17 +1508,7 @@ namespace ScumMiniMap {
                 var edit=WpfKit.Quiet(S("SquadEditMember"),()=>Modal(BuildSquadMemberEdit(member)),"pencil");edit.Tag="squad-member-edit:"+member.MemberId;body.Children.Add(edit);
                 var store=relayGroups;var group=store.Current;
                 if(!member.IsSelf&&group!=null&&group.IsOwner) {
-                    var kick=WpfKit.Quiet(S("SquadKick"),()=> {
-                        if(store.Current!=group||WpfKit.Ask(tactical,Localization.T("SquadKickConfirm",member.Name),S("SquadKick"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-                        System.Threading.Tasks.Task.Run(()=> {
-                            if(store.Current!=group)throw new InvalidOperationException();store.KickMember(member.MemberId);
-                        }).ContinueWith(task=> {
-                            var error=task.Exception;PostUi(()=> {
-                                if(disposed)return;if(error!=null&&store.Current==group)SetSquadNotice(group,GroupFailure(error));
-                                filterIdentity=null;lastRefresh=-1000;Refresh();
-                            });
-                        });
-                    },"user-x");kick.Tag="squad-member-kick:"+member.MemberId;kick.Foreground=WpfFieldTheme.Warn;body.Children.Add(kick);
+                    var kick=WpfKit.Quiet(S("SquadKick"),()=> { if(store.Current==group)Modal(BuildSquadKick(member,store,group)); },"user-x");kick.Tag="squad-member-kick:"+member.MemberId;kick.Foreground=WpfFieldTheme.Warn;body.Children.Add(kick);
                 }
             }
             var card=WpfFieldTheme.Card(body,new Thickness(10));card.Margin=new Thickness(0,8,0,10);container.Children.Add(card);
@@ -2062,7 +2052,7 @@ StyleFollow();
             identity+="|players:"+(sharingSessions.Length==0?"off":sharingSessions.Any(session=>session.Ready)?"ready":"waiting")+string.Join(";",playerRoster.Select(peer=>peer.Id+":"+peer.Name+":"+(peer.Position!=null)));
             if(fullView&&relayGroups!=null) {
                 var current=relayGroups.Current;
-                identity+="|kicked:"+relayGroups.KickedFrom;
+                identity+="|kicked:"+relayGroups.KickedFrom+"|disbanded:"+relayGroups.DisbandedFrom+"|kicklist:"+string.Join(",",relayGroups.KickedMembers().Select(k=>k.MemberId+(k.Blocked?"b":"w")+k.Name));
                 if(current!=null)identity+="|squad:"+current.Id+":"+current.Label+":"+relayGroups.HidePosition+":"+GroupState(new RelayGroupStore.View(current))+"|"+followingPeer+"|"+string.Join(";",relayGroups.SquadMembers().Select(m=>m.MemberId+":"+m.Name+":"+m.ColorSeed+":"+m.IsOwner+":"+m.Online+":"+m.IsSelf+":"+m.PeerKey+":"+m.Pending));
             }
             if(fullView&&identity!=filterIdentity) { filterIdentity=identity;rebuilding=true;try { RebuildSidebar(state); }finally { rebuilding=false; } }
@@ -2358,6 +2348,20 @@ StyleFollow();
                     SetSquadNotice(group,member.IsSelf?null:S("SquadEditPendingHelp"));window.Close();filterIdentity=null;lastRefresh=-1000;Refresh();
                 });
             },"check");save.Tag="squad-member-save";save.IsDefault=true;form.Children.Add(save);form.Children.Add(status);return window;
+        }
+        // Kick confirmation. The block list is opt-in: without it the member can rejoin with the code later.
+        Window BuildSquadKick(SquadRosterMember member,RelayGroupStore store,RelayMembership group) {
+            var window=Window(S("SquadKick"),500,360);window.WindowStyle=WindowStyle.SingleBorderWindow;
+            var dialog=new WpfKit.Dialog(window,S("SquadKick"),Localization.T("SquadKickConfirm",member.Name));dialog.AddClose(S("Close"));
+            var form=new StackPanel();dialog.Add(form);var status=WpfKit.Help("",13);var run=SquadDialogWork(window,form,status);
+            var block=WpfKit.Check(S("SquadKickBlock"),false,"squad-kick-block");form.Children.Add(block);
+            var help=WpfKit.Help(S("SquadKickBlockHelp"),12);help.Margin=new Thickness(28,0,0,12);form.Children.Add(help);
+            var confirm=WpfKit.Primary(S("SquadKick"),()=> {
+                bool blocked=block.IsChecked==true;
+                run(()=> { if(store.Current!=group)throw new InvalidOperationException();store.KickMember(member.MemberId,blocked); },()=> {
+                    window.Close();filterIdentity=null;lastRefresh=-1000;Refresh();
+                });
+            },"user-x");confirm.Tag="squad-kick-confirm";form.Children.Add(confirm);form.Children.Add(status);return window;
         }
         // One-pixel nudges as a small direction pad: ↑ on top, ← → beside the centre, ↓ below.
         static StackPanel BuildPixelNudges(Action<int,int> move,double cell=40) {

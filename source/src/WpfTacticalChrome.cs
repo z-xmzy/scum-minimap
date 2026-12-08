@@ -802,6 +802,7 @@ namespace ScumMiniMap {
             if(current==null) {
                 squadPage.Children.Add(SectionHeader(S("TabSquad")));squadPage.Children.Add(SquadHelp("SquadJoinHelp"));
                 string kicked=store==null?null:store.KickedFrom;if(kicked!=null)squadPage.Children.Add(WpfKit.Note(Localization.T("SquadKickedNotice",kicked),"warn"));
+                string disbanded=store==null||kicked!=null?null:store.DisbandedFrom;if(disbanded!=null)squadPage.Children.Add(WpfKit.Note(Localization.T("SquadDisbandedNotice",disbanded),"warn"));
                 var actions=new UniformGrid { Columns=2,Margin=new Thickness(-3,0,-3,14) };squadPage.Children.Add(actions);
                 var join=WpfFieldTheme.Button(S("SquadJoin"),()=> { if(store!=null)store.ClearKickedNotice();ShowSquadEntry(false); });join.Tag="sidebar-squad-join";
                 var create=WpfFieldTheme.Button(S("SquadCreate"),()=> { if(store!=null)store.ClearKickedNotice();ShowSquadEntry(true); });create.Tag="sidebar-squad-create";
@@ -838,6 +839,25 @@ namespace ScumMiniMap {
             foreach(var member in store.SquadMembers()) {
                 var peer=member.IsSelf||member.PeerKey==null?null:playerRoster.FirstOrDefault(p=>p.Id==member.PeerKey);
                 AddPlayerCard(squadPage,peer,false,member);
+            }
+            if(current.IsOwner)AddKickedMembers(store,current);
+        }
+        // Captain only: blocked members and kicks waiting for an offline member, each with an undo.
+        void AddKickedMembers(RelayGroupStore store,RelayMembership current) {
+            var kicked=store.KickedMembers();if(kicked.Length==0)return;
+            squadPage.Children.Add(SectionHeader(S("SquadKickedTitle")));
+            foreach(var entry in kicked) {
+                var item=entry;var body=new StackPanel();
+                body.Children.Add(WpfFieldTheme.Text(item.Name,14,WpfFieldTheme.Ink,true));
+                body.Children.Add(WpfFieldTheme.Text(S(item.Blocked?"SquadBlockedState":"SquadKickWaiting"),11,WpfFieldTheme.Muted));
+                var undo=WpfKit.Quiet(S(item.Blocked?"SquadUnblock":"SquadCancelKick"),async ()=> {
+                    if(squadLeaving||store.Current!=current)return;
+                    squadPage.IsEnabled=false;
+                    try { await System.Threading.Tasks.Task.Run(()=>store.UnblockMember(item.MemberId)); }
+                    catch(Exception error) { SetSquadNotice(current,GroupFailure(error)); }
+                    finally { if(!disposed) { squadPage.IsEnabled=!squadLeaving;filterIdentity=null;lastRefresh=-1000;Refresh(); } }
+                },"user-plus");undo.Tag="squad-unblock:"+item.MemberId;body.Children.Add(undo);
+                var card=WpfFieldTheme.Card(body,new Thickness(10));card.Margin=new Thickness(0,6,0,6);squadPage.Children.Add(card);
             }
         }
         void RebuildSidebar(WpfMapState state) {
