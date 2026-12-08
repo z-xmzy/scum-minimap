@@ -259,8 +259,11 @@ namespace ScumMiniMap {
         bool hideOnboardingGuide;
         internal bool WpfHideOnboardingGuide { get { return hideOnboardingGuide; } }
         internal void WpfSetHideOnboardingGuide(bool hide) { hideOnboardingGuide=hide;SaveSettings(); }
-        internal bool WpfNeedsOnboarding { get { return isFirstLaunch || wpfOnboardingVersion!=VersionString; } }
-        internal bool WpfCompleteOnboarding() { string previous=wpfOnboardingVersion;bool first=isFirstLaunch;wpfOnboardingVersion=VersionString;isFirstLaunch=false;if(SaveSettings())return true;wpfOnboardingVersion=previous;isFirstLaunch=first;return false; }
+        // Only a brand-new profile (no settings.ini, or one that was never welcomed) gets the automatic guide.
+        // It stays pending until Done, so closing it early shows it again next launch; updates never re-show it.
+        bool onboardingPending;
+        internal bool WpfNeedsOnboarding { get { return isFirstLaunch || onboardingPending; } }
+        internal bool WpfCompleteOnboarding() { string previous=wpfOnboardingVersion;bool first=isFirstLaunch,pending=onboardingPending;wpfOnboardingVersion=VersionString;isFirstLaunch=false;onboardingPending=false;if(SaveSettings())return true;wpfOnboardingVersion=previous;isFirstLaunch=first;onboardingPending=pending;return false; }
         internal void WpfPreviewPosition(string value) { if(!diagnosticMode)throw new InvalidOperationException("Preview requires diagnostic mode.");Accept(value);zoom=targetZoom=4f;autoZoom=false; }
         internal void WpfTactical(bool active) { fullMapActive=active;Native.CancelActiveCopy();inputGeneration++;fallbackKeysArmed=false; }
         internal void WpfZoom(bool tactical,int direction) {

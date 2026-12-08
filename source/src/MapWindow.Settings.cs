@@ -226,7 +226,7 @@ namespace ScumMiniMap {
 
 
 
-                    isFirstLaunch = true;
+                    isFirstLaunch = true; onboardingPending = true;
 
 
 
@@ -249,6 +249,7 @@ namespace ScumMiniMap {
 
                 // Legacy settings contain only a virtual key. Never reuse a scan code from a previous load.
                 scumCopyScanCode=0;
+                onboardingPending=false;
                 scumMapScanCode=0; scumChatScanCode=0;
                 appControls=new AppControlBindings();
                 settingsShortcutKey=0x24; pinShortcutKey=0x2D; searchShortcutKey=0x2E;
@@ -329,6 +330,7 @@ namespace ScumMiniMap {
                         }
                         if(key=="Welcomed") { foundWelcomed=true; continue; }
                         if(key=="OnboardingVersion") { wpfOnboardingVersion=val;continue; }
+                        if(key=="OnboardingPending") { if(bool.TryParse(val,out b))onboardingPending=b;continue; }
                         if(key=="HideOnboardingGuide") { if(bool.TryParse(val,out b))hideOnboardingGuide=b;continue; }
                         if(key=="RouteMode") { RoadRouteMode mode;if(Enum.TryParse(val,out mode)&&Enum.IsDefined(typeof(RoadRouteMode),mode))wpfRouteMode=mode;continue; }
                         if(key=="ManualMapPlacement") { if(bool.TryParse(val,out b))WpfManualMap=b;continue; }
@@ -441,7 +443,7 @@ namespace ScumMiniMap {
 
                 // Upgrade the old one-second default once; retain slower custom intervals.
                 copyIntervalMs=Program.UpgradeCopyInterval(copyIntervalMs,foundTrackingRevision);
-                if(!foundWelcomed) isFirstLaunch=true;
+                if(!foundWelcomed) { isFirstLaunch=true; onboardingPending=true; }
 
 
 
@@ -559,6 +561,7 @@ namespace ScumMiniMap {
                 settingsLines.Add("MapPlacementBounds="+string.Join(",",new[]{WpfMapBounds.X,WpfMapBounds.Y,WpfMapBounds.Width,WpfMapBounds.Height}));
                 settingsLines.Add("RotateMinimap="+wpfRotateMap+Environment.NewLine);
                 settingsLines.Add("OnboardingVersion="+wpfOnboardingVersion);
+                settingsLines.Add("OnboardingPending="+onboardingPending);
                 settingsLines.Add("HideOnboardingGuide="+hideOnboardingGuide);
                 settingsLines.Add("PoiClustering="+wpfPoiClustering+Environment.NewLine);
                 settingsLines.Add("AdminToolsEnabled="+adminToolsEnabled+Environment.NewLine+"AdminPanelDismissed="+adminPanelDismissedForFullMap+Environment.NewLine);

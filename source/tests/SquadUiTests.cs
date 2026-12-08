@@ -216,13 +216,13 @@ class SquadUiTests {
         bool numericAccepted=(bool)Call(runtime,"ValidateNumericFields",settings);
         Check(!numericAccepted&&System.Windows.Automation.AutomationProperties.GetItemStatus(numeric).StartsWith("Invalid number"),"Malformed numeric input blocks completion with a text and programmatic error");
         numeric.Text=validNumber;Check((bool)Call(runtime,"ValidateNumericFields",settings)&&System.Windows.Automation.AutomationProperties.GetItemStatus(numeric)=="","Correcting numeric input clears validation and permits completion");settings.Close();
-        string path=(string)Get(engine,"settingsPath");object oldDiagnostic=Get(engine,"diagnosticMode");string completion=(string)Get(engine,"wpfOnboardingVersion");bool firstLaunch=(bool)Get(engine,"isFirstLaunch");
+        string path=(string)Get(engine,"settingsPath");object oldDiagnostic=Get(engine,"diagnosticMode");string completion=(string)Get(engine,"wpfOnboardingVersion");bool firstLaunch=(bool)Get(engine,"isFirstLaunch"),pendingGuide=(bool)Get(engine,"onboardingPending");
         try {
             Set(engine,"settingsPath",folder);Set(engine,"diagnosticMode",false);
             Check(!(bool)Call(engine,"WpfSave"),"Settings exposes denied local save as failure");
-            Set(engine,"wpfOnboardingVersion","");Set(engine,"isFirstLaunch",true);
-            Check(!(bool)Call(engine,"WpfCompleteOnboarding")&&(string)Get(engine,"wpfOnboardingVersion")==""&&(bool)Get(engine,"isFirstLaunch"),"Failed setup completion retains the required setup marker for retry");
-        }finally {Set(engine,"settingsPath",path);Set(engine,"diagnosticMode",oldDiagnostic);Set(engine,"wpfOnboardingVersion",completion);Set(engine,"isFirstLaunch",firstLaunch);}
+            Set(engine,"wpfOnboardingVersion","");Set(engine,"isFirstLaunch",true);Set(engine,"onboardingPending",true);
+            Check(!(bool)Call(engine,"WpfCompleteOnboarding")&&(string)Get(engine,"wpfOnboardingVersion")==""&&(bool)Get(engine,"isFirstLaunch")&&(bool)Get(engine,"onboardingPending"),"Failed setup completion retains the required setup marker for retry");
+        }finally {Set(engine,"settingsPath",path);Set(engine,"diagnosticMode",oldDiagnostic);Set(engine,"wpfOnboardingVersion",completion);Set(engine,"isFirstLaunch",firstLaunch);Set(engine,"onboardingPending",pendingGuide);}
         var setup=(Window)Call(runtime,"BuildOnboarding",0);setup.Show();Pump();
         var area=System.Windows.Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(setup).Handle).WorkingArea;
         var source=System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(setup).Handle);var physical=source.CompositionTarget.TransformToDevice.Transform(new Vector(setup.ActualWidth,setup.ActualHeight));
@@ -735,29 +735,27 @@ class SquadUiTests {
             CheckSaveLocation(runtime,folder);
             CheckUsability(runtime,folder);
             CheckSquadIntegration(runtime,folder);
-            var needsWizard=engine.GetType().GetProperty("WpfNeedsOnboarding",F);
-            Check((bool)needsWizard.GetValue(engine,null),"Existing profiles without a completed-version marker require the update wizard");
-            Set(engine,"wpfOnboardingVersion","0.0.1");
+            var needsWizard=engine.GetType().GetProperty("WpfNeedsOnboarding",F);Func<bool> needs=()=>(bool)needsWizard.GetValue(engine,null);
+            Action save=()=> {Set(engine,"diagnosticMode",false);try { Call(engine,"WpfSave"); }finally { Set(engine,"diagnosticMode",true); }};string settingsFile=Path.Combine(folder,"settings.ini");
             Check(Path.GetFullPath((string)Get(engine,"settingsPath")).StartsWith(folder+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase),"Wizard persistence fixture writes only its isolated test profile");
-            Set(engine,"diagnosticMode",false);try { Call(engine,"WpfSave"); }finally { Set(engine,"diagnosticMode",true); }
-            Check((bool)needsWizard.GetValue(engine,null)&&File.ReadAllText(Path.Combine(folder,"settings.ini")).Contains("OnboardingVersion=0.0.1"),"Ordinary settings saves do not mark an updated wizard completed");
+            Check(!needs(),"A profile kept from an earlier version (welcomed, no pending guide) does not show the guide after an update");
+            save();string kept=File.ReadAllText(settingsFile);File.WriteAllText(settingsFile,"Language=en\nWpfDefaultsRevision=1\n");Call(engine,"LoadSettings");
+            Check(needs()&&(bool)Get(engine,"onboardingPending"),"A profile that was never welcomed still gets the first-run guide");
+            File.WriteAllText(settingsFile,kept);Call(engine,"LoadSettings");Set(engine,"isFirstLaunch",false);Check(!needs(),"Restoring the kept profile clears the first-run guide again");
+            Set(engine,"isFirstLaunch",true);Set(engine,"onboardingPending",true);save();
+            Check(needs()&&File.ReadAllText(settingsFile).Contains("OnboardingPending=True"),"Ordinary settings saves keep a fresh install's guide pending");
             var incompleteWizard=(Window)Call(runtime,"BuildOnboarding",0);incompleteWizard.Close();
-            Check((bool)needsWizard.GetValue(engine,null),"Closing an incomplete wizard leaves it required at the next launch");
+            Set(engine,"isFirstLaunch",false);Call(engine,"LoadSettings");Check(needs(),"Closing the first-run guide early shows it again at the next launch");
             int savedCopy=(int)Get(engine,"scumCopyKey");
             Set(engine,"diagnosticMode",false);try { Call(engine,"WpfCompleteOnboarding"); }finally { Set(engine,"diagnosticMode",true); }
             string completedVersion=(string)Get(engine,"wpfOnboardingVersion");
-            Check(!(bool)needsWizard.GetValue(engine,null)&&File.ReadAllText(Path.Combine(folder,"settings.ini")).Contains("OnboardingVersion="+completedVersion)&&(int)Get(engine,"scumCopyKey")==savedCopy,"Completing the wizard persists this version without resetting the copy binding");
-            Set(engine,"wpfOnboardingVersion","");Call(engine,"LoadSettings");
-            Check(!(bool)needsWizard.GetValue(engine,null)&&(string)Get(engine,"wpfOnboardingVersion")==completedVersion,"Reloading the completed version does not repeat setup on ordinary restarts");
-            Set(engine,"wpfOnboardingVersion","0.0.1");Check((bool)needsWizard.GetValue(engine,null),"A different app version requires onboarding again");Set(engine,"wpfOnboardingVersion",completedVersion);
-            Set(engine,"wpfOnboardingVersion","0.0.1");
+            Check(!needs()&&File.ReadAllText(settingsFile).Contains("OnboardingPending=False")&&File.ReadAllText(settingsFile).Contains("OnboardingVersion="+completedVersion)&&(int)Get(engine,"scumCopyKey")==savedCopy,"Completing the guide clears it without resetting the copy binding");
+            Call(engine,"LoadSettings");Check(!needs(),"Reloading after completion does not repeat the guide on ordinary restarts");
+            Set(engine,"wpfOnboardingVersion","0.0.1");save();Call(engine,"LoadSettings");Check(!needs(),"An app update (different completed version) does not show the guide again");
             Set(engine,"diagnosticMode",false);try {Call(engine,"WpfSetHideOnboardingGuide",true);}finally {Set(engine,"diagnosticMode",true);}
-            Check((bool)needsWizard.GetValue(engine,null)&&File.ReadAllText(Path.Combine(folder,"settings.ini")).Contains("HideOnboardingGuide=True"),"Legacy don't-show-again cannot suppress required setup after an update");
-            Set(engine,"hideOnboardingGuide",false);Call(engine,"LoadSettings");Check((bool)Get(engine,"hideOnboardingGuide")&&(bool)needsWizard.GetValue(engine,null),"Legacy opt-out remains ignored after reloading an updated profile");
-            Set(engine,"wpfOnboardingVersion","");Check((bool)needsWizard.GetValue(engine,null),"An unfinished first configuration cannot be skipped with the update-guide opt-out");
-            Set(engine,"diagnosticMode",false);try {Call(engine,"WpfSave");}finally {Set(engine,"diagnosticMode",true);}Call(engine,"LoadSettings");Check((bool)needsWizard.GetValue(engine,null)&&File.ReadAllText(Path.Combine(folder,"settings.ini")).Contains("OnboardingVersion="),"Saving preferences before completing first setup still requires configuration after restart");
-            Set(engine,"wpfOnboardingVersion","0.0.1");Set(engine,"isFirstLaunch",true);Check((bool)needsWizard.GetValue(engine,null),"First install requires full configuration even when automatic update guidance is disabled");Set(engine,"isFirstLaunch",false);
-            Set(engine,"diagnosticMode",false);try {Call(engine,"WpfSetHideOnboardingGuide",false);}finally {Set(engine,"diagnosticMode",true);}Check((bool)needsWizard.GetValue(engine,null),"Turning automatic guidance back on restores the pending update prompt");Set(engine,"wpfOnboardingVersion",completedVersion);
+            Set(engine,"isFirstLaunch",true);Check(needs(),"A first install shows the guide even when the legacy don't-show-again flag is set");Set(engine,"isFirstLaunch",false);
+            Set(engine,"diagnosticMode",false);try {Call(engine,"WpfSetHideOnboardingGuide",false);}finally {Set(engine,"diagnosticMode",true);}
+            Set(engine,"wpfOnboardingVersion",completedVersion);save();Check(!needs(),"Profile ends with the guide completed");
             var tutorial=(Window)Call(runtime,"BuildFirstTimeGuide");
             try {
                 Action<int,bool> mark=(index,value)=> {var box=Children(tutorial).OfType<CheckBox>().Single(c=>c.Tag as string=="guide-read-"+index);box.IsChecked=value;box.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));};
