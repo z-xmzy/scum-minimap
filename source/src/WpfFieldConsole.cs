@@ -2089,7 +2089,7 @@ StyleFollow();
                 if(forward&&!diagnostic) { var binding=engine.WpfSnapshot(false);Native.ReturnMapKey(gameMapWindow,binding.MapKey,binding.MapScan); }
             } else {
                 gameMapWindow=diagnostic?IntPtr.Zero:Native.AdminGameWindow();
-                hud.Hide();engine.WpfTactical(true);engine.WpfFollow();
+                hud.Hide();engine.WpfTactical(true);engine.WpfFollow(true);
                 var openingState=engine.WpfSnapshot(true);
                 syncMapChrome(openingState.Bunker==null && openingState.Opacity==0,true);
                 FitTacticalToMonitor();tactical.Show();lastRefresh=-1000;

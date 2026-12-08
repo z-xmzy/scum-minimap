@@ -149,7 +149,8 @@ namespace ScumMiniMap {
         internal void WpfRebuildSettings() { BuildSettingsPanel(); }
         bool wpfFollowPlayer=true;
         internal bool WpfFollowing { get { return displayedBunker==null?wpfFollowPlayer:bunkerFollow; } }
-        internal void WpfFollow() { if(displayedBunker!=null) {bunkerFollow=true;bunkerManualView=null;}else wpfFollowPlayer=true; }
+        // opening: the full map was just opened. Inside a bunker it then starts centred on the player's own floor (at the usual size) instead of wherever it was left.
+        internal void WpfFollow(bool opening=false) { if(displayedBunker!=null) {bunkerFollow=true;bunkerManualView=null;if(opening) {bunkerFloorFocus=true;bunkerFullZoom=1;}}else wpfFollowPlayer=true; }
         internal string WpfTrackingStatus() {
             if(musicalScumbagOpen)return Localization.Get("FieldPaused")+" — MusicalScumbag";
             if(AdminPlayerWorkPaused)return Localization.Get("FieldPaused")+" — "+Localization.Get("PlayersTitle");

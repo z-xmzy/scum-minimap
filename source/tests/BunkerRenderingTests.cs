@@ -170,6 +170,18 @@ class BunkerRenderingTests {
             var back=new object[]{allFloor,placed.X,placed.Y};compositeType.GetMethod("Unplace",F).Invoke(null,back);
             Check(Math.Abs((double)back[1]-p.X)<1e-6&&Math.Abs((double)back[2]-p.Y)<1e-6,"a click on a floor panel maps back to that floor's real position");
             {
+                // Opening the full map centres the player's own floor at the usual (whole-bunker) size.
+                double wholeSide=(double)overviewType.GetMethod("MapSide",F).Invoke(null,new object[]{all,1600.0,1000.0,false});
+                Call(window,"WpfFollow",true);var opened=Call(window,"WpfSnapshot",true);
+                var own=compositeType.GetMethod("PanelFor",F).Invoke(null,new object[]{Get(opened,"Bunker"),playerView});var ownView=Get(own,"View");
+                double openedSide=(double)overviewType.GetMethod("MapSide",F).Invoke(null,new object[]{opened,1600.0,1000.0,false});
+                var openedPan=(System.Drawing.PointF)Get(opened,"Pan");double panX=617718-openedPan.X*1521618.0-(double)Get(own,"OffsetX"),panY=618618-openedPan.Y*1523618.0-(double)Get(own,"OffsetY");
+                Check(Math.Abs(openedSide-wholeSide)<1e-6&&panX>(double)Get(ownView,"MinX")&&panX<(double)Get(ownView,"MaxX")&&panY>(double)Get(ownView,"MinY")&&panY<(double)Get(ownView,"MaxY"),"opening the full map centres the player's own floor without zooming");
+                Call(window,"WpfZoom",true,-1);var whole=Call(window,"WpfSnapshot",true);var wholeFloor=Get(whole,"Bunker");var wholePan=(System.Drawing.PointF)Get(whole,"Pan");
+                double wholeX=(617718-((double)Get(wholeFloor,"MinX")+(double)Get(wholeFloor,"MaxX"))/2)/1521618.0,wholeY=(618618-((double)Get(wholeFloor,"MinY")+(double)Get(wholeFloor,"MaxY"))/2)/1523618.0;
+                Check(Math.Abs(wholePan.X-wholeX)<1e-6&&Math.Abs(wholePan.Y-wholeY)<1e-6,"zooming out from the player's floor centres every floor");
+            }
+            {
                 var peerType=assembly.GetType("ScumMiniMap.PrivatePositions+Peer");var peers=Array.CreateInstance(peerType,2);var peerViews=Array.CreateInstance(assembly.GetType("ScumMiniMap.BunkerFloor"),2);
                 var other=floors.FirstOrDefault(v=>v!=playerView);
                 for(int k=0;k<2;k++) {

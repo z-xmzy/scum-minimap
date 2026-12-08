@@ -33,6 +33,8 @@ namespace ScumMiniMap {
         static float ClampBunkerMiniZoom(float value) {return float.IsNaN(value)||float.IsInfinity(value)?1:Math.Max(BunkerMiniZoomMin,Math.Min(BunkerMiniZoomMax,value));}
         PointF bunkerPan;
         bool bunkerFollow=true;
+        // All-floors full map: centre the player's own floor rather than the whole bunker. Set each time the full map opens; zooming out at the usual size, or picking "all floors", centres every floor.
+        bool bunkerFloorFocus=true;
         readonly Dictionary<string,Task<BitmapSource>> bunkerImages=new Dictionary<string,Task<BitmapSource>>();
         readonly Queue<string> bunkerImageOrder=new Queue<string>();
         internal bool InBunker { get { return bunkerTracker!=null&&bunkerTracker.Current!=null&&mapSidecarPaths.MapId=="default"; } }
@@ -138,7 +140,7 @@ namespace ScumMiniMap {
             state.Bunker=null;state.BunkerImage=null;state.BunkerScale=1;state.BunkerCaption=null;state.BunkerCurrentFloor=null;
             BunkerFloor floor=InBunker&&DateTime.UtcNow-updated<TimeSpan.FromSeconds(15)?bunkerTracker.Current:null;
             if(floor==null) { displayedBunker=null;bunkerManualView=null;bunkerImageError=null;if(bunkerError!=null)state.TrackingStatus+=" — "+bunkerError;return; }
-            if(displayedBunker==null||displayedBunker.BunkerId!=floor.BunkerId) { bunkerFullZoom=1;bunkerFollow=true;bunkerManualView=null; }
+            if(displayedBunker==null||displayedBunker.BunkerId!=floor.BunkerId) { bunkerFullZoom=1;bunkerFollow=true;bunkerManualView=null;bunkerFloorFocus=true; }
             floor=bunkerLoad.Result.ViewFor(floor,position.X,position.Y,position.Z);
             state.BunkerCurrentView=floor.Id;state.BunkerCurrentFloor=floor;
             if(tactical&&bunkerManualView!=null)floor=bunkerLoad.Result.Views.FirstOrDefault(v=>v.Id==bunkerManualView&&v.BunkerId==floor.BunkerId)??floor;
@@ -155,7 +157,11 @@ namespace ScumMiniMap {
             state.Zoom=tactical?bunkerFullZoom:bunkerMiniZoom;state.Opacity=100;
             if(bunkerFollow&&position!=null)bunkerPan=ToMap(BunkerComposite.Place(state.Bunker,floor,position));
             state.Pan=bunkerPan;
-            if(tactical&&bunkerFollow&&(bunkerFullZoom==1||bunkerManualView!=null))state.Pan=ToMap(new Position { X=(state.Bunker.MinX+state.Bunker.MaxX)/2,Y=(state.Bunker.MinY+state.Bunker.MaxY)/2 });
+            // The player's floor panel on the all-floors view, centred with its title above it.
+            var focus=tactical&&bunkerFloorFocus?BunkerComposite.PanelFor(state.Bunker,floor):null;
+            if(tactical&&bunkerFollow&&(bunkerFullZoom==1||bunkerManualView!=null))state.Pan=focus!=null
+                ?ToMap(new Position { X=(focus.View.MinX+focus.View.MaxX)/2+focus.OffsetX,Y=focus.View.MinY+(focus.View.MaxY-focus.View.MinY)*.55+focus.OffsetY })
+                :ToMap(new Position { X=(state.Bunker.MinX+state.Bunker.MaxX)/2,Y=(state.Bunker.MinY+state.Bunker.MaxY)/2 });
             state.BunkerCaption=floor.BunkerId.Replace('_',' ')+" · "+BunkerComposite.Title(floor);
             state.Location=state.BunkerCaption;
             state.Grid=state.GridLabels=false;state.Store=null;state.Route=null;
@@ -181,7 +187,7 @@ namespace ScumMiniMap {
         internal BunkerFloor[] WpfBunkerViews() {return InBunker?bunkerLoad.Result.Views.Where(v=>v.BunkerId==bunkerTracker.Current.BunkerId).OrderBy(v=>v.Rank).ToArray():new BunkerFloor[0];}
         internal string WpfBunkerViewSelection {get{return bunkerManualView??(bunkerAllFloors&&WpfBunkerViews().Count(v=>v.Level>0)>1?BunkerAllFloorsView:null);}}
         internal void WpfSelectBunkerView(string id) {
-            WpfVerifyAccess();bunkerAllFloors=id==BunkerAllFloorsView;
+            WpfVerifyAccess();bunkerAllFloors=id==BunkerAllFloorsView;bunkerFloorFocus=false;
             bunkerManualView=id!=null&&WpfBunkerViews().Any(v=>v.Id==id)?id:null;bunkerFullZoom=1;bunkerFollow=true;
         }
         // Floors counted from the top (1 = highest), as the all-floors view and the floor list name them.
@@ -226,7 +232,11 @@ namespace ScumMiniMap {
         bool ZoomBunker(bool tactical,int direction) {
             if(displayedBunker==null)return false;
             float factor=(float)Math.Pow(1f+zoomStepPercent/100f,direction);
-            if(tactical)bunkerFullZoom=Math.Max(1,Math.Min(32,bunkerFullZoom*factor));
+            if(tactical) {
+                // Zooming out at the usual size, centred on the player's floor, centres the whole bunker.
+                if(direction<0&&bunkerFloorFocus&&bunkerFullZoom<=1) {bunkerFloorFocus=false;bunkerFollow=true;return true;}
+                bunkerFullZoom=Math.Max(1,Math.Min(32,bunkerFullZoom*factor));
+            }
             else { bunkerMiniZoom=ClampBunkerMiniZoom(bunkerMiniZoom*factor);SyncBunkerZoomOption(); }
             return true;
         }
