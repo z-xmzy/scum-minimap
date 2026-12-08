@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.4] - 2026-12-08
+
+- 地堡大地图：每次打开大地图都直接对准你所在的那一层（大小不变，不放大），不用再拖；打开后再缩小一下，回到全部楼层居中。The bunker full map now opens centred on your own floor at the usual size, so no more dragging; zoom out once to centre every floor again.
+- 小队改名：队长给成员改的名字，在对方下线后不再变回旧名。Names the squad leader gives members no longer revert when the member goes offline.
+- 小队踢人：踢人确认框加「同时拉黑」（默认不勾），不拉黑的人可以用小队码重新加入；踢离线成员会在对方下次上线时生效，队长重启后也记得；队长小队页新增「已踢出 / 拉黑」列表，可以取消拉黑或取消踢出。Kicking a member can now also block them (off by default); unblocked players may rejoin with the code. Kicking an offline member takes effect when they next come online, even after the leader restarts, and the leader's squad page lists kicked and blocked players so either can be undone.
+- 小队解散：队长解散小队或换小队码后，成员自动退队并看到提示，可以直接加入别的小队；退队或被踢的人不再一直留在离线名单里；断线重连的等待最长 15 秒。When the leader disbands the squad or changes its code, members leave automatically with a notice and can join another squad; players who left or were kicked no longer linger in the offline list, and reconnect back-off is capped at 15 seconds.
+
 ## [2.8.3] - 2026-12-06
 
 - 地堡大地图默认把所有楼层并排显示在同一张图上，每层标「地下1层、地下2层…」（从上往下数），你所在那层橙色框出，层名后写着在这层的队友；右边下拉框可以切回只看一层。The bunker full map now shows every floor side by side, numbered from the top, with your floor outlined and the teammates on each floor listed; the floor list can still show one floor.
