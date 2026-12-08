@@ -3020,10 +3020,17 @@ StyleFollow();
             window.Activated+=(s,e)=>SetSetupInputFocus(true);window.Deactivated+=(s,e)=>SetSetupInputFocus(false);
             window.Loaded+=(s,e)=>FocusInteractive(window);
             window.ContentRendered+=(s,e)=>FocusInteractive(window);
+            // A new user's first-run setup has no way out but Done: the title-bar X is greyed and Alt+F4 is ignored
+            // until WpfCompleteOnboarding succeeds. App exit and disposal still close it; it shows again next launch.
+            window.SourceInitialized+=(s,e)=> { if(SetupCloseLocked())EnableMenuItem(GetSystemMenu(new WindowInteropHelper(window).Handle,false),0xF060,0x1); };
+            window.Closing+=(s,e)=> { if(SetupCloseLocked())e.Cancel=true; };
             window.Closed+=(s,e)=> {setupWindow=null;setupHasFocus=false;SyncModalInput();RefreshInputOwnership();engine.WpfSave();if(!disposed)Refresh();};
             window.Show();RefreshInputOwnership();
         }
         void ShowOnboarding() { ShowSetupWindow(true); }
+        bool SetupCloseLocked() { return !diagnostic&&!disposed&&!exitRequested&&engine.WpfNeedsOnboarding; }
+        [DllImport("user32.dll")]static extern IntPtr GetSystemMenu(IntPtr window,bool revert);
+        [DllImport("user32.dll")]static extern int EnableMenuItem(IntPtr menu,uint item,uint flags);
         internal void ShowZoneWizard(string file=null) {
             if(!application.Dispatcher.CheckAccess()) { application.Dispatcher.BeginInvoke(new Action(()=>ShowZoneWizard(file)));return; }
             if(file!=null&&Path.GetExtension(file).Equals(".tsv",StringComparison.OrdinalIgnoreCase)) { ShowZoneFile(file);return; }
