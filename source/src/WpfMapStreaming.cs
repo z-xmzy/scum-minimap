@@ -40,7 +40,7 @@ namespace ScumMiniMap {
         }
         internal static IEnumerable<WpfPoiCluster> VisiblePoiClusters(WpfMapState state,double width,double height,bool compact) {
             if(width<=0||height<=0)return new WpfPoiCluster[0];
-            return Index(PoiClusters(state,width,height,compact)).Query(ViewBounds(state,width,height,compact,24));
+            return Index(PoiClusters(state,width,height,compact)).Query(ViewBounds(state,width,height,compact,state.PoiStyle==PoiStyleKind.Classic?24:36));
         }
         static bool VisibleMarker(Point at,double width,double height,double rotation) {
             var screen=RotatePoint(at,rotation,width,height);
@@ -73,7 +73,8 @@ namespace ScumMiniMap {
             Dispatcher.VerifyAccess();PoiTilesDrawn=0;
             var layout=PoiClusters(State,width,height,false);double dpi=PoiRasterDensity(width,height,VisualTreeHelper.GetDpi(this).DpiScaleX);
             double span=Math.Max(512,Math.Ceiling(Math.Max(width,height)/2048)*512);
-            string filter=State.Store==null?"":State.Store.GetFilterHashKey()+"|"+State.PoiClustering;
+            // The marker style is part of the filter: a style change must not keep stand-ins.
+            string filter=State.Store==null?"":State.Store.GetFilterHashKey()+"|"+State.PoiClustering+"|"+State.PoiGroupAll+"|"+State.PoiStyle;
             if(!object.ReferenceEquals(layout,requestedPoiLayout)||requestedPoiSide!=side||streamedPoiDpi!=dpi||streamedPoiSpan!=span) {
                 // Only a camera change may keep stand-ins; a filter change must not
                 // show icons from a disabled category.
@@ -86,7 +87,8 @@ namespace ScumMiniMap {
                 placeholderPoiTiles=previous;placeholderPoiSide=previousSide;
             }
             streamedPoiFilter=filter;
-            var bounds=new Rect((-left-24)/side,(-top-24)/side,(width+48)/side,(height+48)/side);
+            double margin=State.PoiStyle==PoiStyleKind.Classic?24:40;
+            var bounds=new Rect((-left-margin)/side,(-top-margin)/side,(width+margin*2)/side,(height+margin*2)/side);
             var wanted=Index(layout).Query(bounds).GroupBy(cluster=>new Point(Math.Floor(cluster.Point.X*side/span),Math.Floor(cluster.Point.Y*side/span))).OrderBy(cell=>cell.Key.Y).ThenBy(cell=>cell.Key.X).ToArray();
             var missing=new List<IGrouping<Point,WpfPoiCluster>>();
             foreach(var cell in wanted)if(!streamedPoiTiles.ContainsKey(cell.Key))missing.Add(cell);
@@ -108,16 +110,19 @@ namespace ScumMiniMap {
             if(!poiBatchRunning&&missing.Count>0) {
                 var batch=new List<Tuple<StreamedPoiTile,PoiStamp[]>>();
                 foreach(var cell in missing.OrderBy(cell=>Math.Abs((cell.Key.X+.5)*span+left-width/2)+Math.Abs((cell.Key.Y+.5)*span+top-height/2)).Take(CameraInteracting?4:missing.Count)) {
-                    var tile=new StreamedPoiTile { Key=cell.Key,Bounds=new Rect(cell.Key.X*span-24,cell.Key.Y*span-24,span+48,span+48) };
+                    // Styled stamps reach further from their point (a pin is ~35 DIPs tall).
+                    double reach=State.PoiStyle==PoiStyleKind.Classic?24:40;
+                    var tile=new StreamedPoiTile { Key=cell.Key,Bounds=new Rect(cell.Key.X*span-reach,cell.Key.Y*span-reach,span+reach*2,span+reach*2) };
                     var cellBounds=new Rect(cell.Key.X*span/side,cell.Key.Y*span/side,span/side,span/side);cellBounds.Inflate(1e-7,1e-7);
-                    var stamps=new List<PoiStamp>();
+                    var stamps=new List<PoiStamp>();double styleScale=PoiStyleScale(State.Zoom,false);
                     // Complete each cell so panning within it cannot omit icons.
                     foreach(var cluster in Index(layout).Query(cellBounds)) {
                         if(Math.Floor(cluster.Point.X*side/span)!=cell.Key.X||Math.Floor(cluster.Point.Y*side/span)!=cell.Key.Y)continue;
                         ScumMapCategory category;State.Store.CategoryById.TryGetValue(cluster.Members[0].CategoryId,out category);EnsurePoiAssets(category,cluster);
-                        stamps.Add(new PoiStamp { At=new Point(cluster.Point.X*side,cluster.Point.Y*side),Radius=cluster.Radius,Scale=(cluster.Members.Count>1?11:cluster.Radius*1.45)/12,Icon=cluster.Icon,Outline=cluster.Outline });
+                        stamps.Add(new PoiStamp { At=new Point(cluster.Point.X*side,cluster.Point.Y*side),Radius=cluster.Radius,Scale=cluster.Stamp!=null?styleScale:(cluster.Members.Count>1&&!cluster.TypeGroup?11:cluster.Radius*1.45)/12,Icon=cluster.Icon,Outline=cluster.Outline,Stamp=cluster.Stamp,Badge=cluster.Badge,BadgeScale=styleScale,Tier=cluster.Minor?4:cluster.Tier });
                     }
-                    batch.Add(Tuple.Create(tile,stamps.ToArray()));
+                    // Minor tiers first so important places draw on top (stable: Classic order is unchanged).
+                    batch.Add(Tuple.Create(tile,stamps.OrderByDescending(stamp=>stamp.Tier).ToArray()));
                 }
                 QueuePoiBatch(batch,layout,side,dpi);
             }

@@ -226,7 +226,7 @@ namespace ScumMiniMap {
 
 
 
-                    isFirstLaunch = true;
+                    isFirstLaunch = true; onboardingPending = true;
 
 
 
@@ -249,6 +249,7 @@ namespace ScumMiniMap {
 
                 // Legacy settings contain only a virtual key. Never reuse a scan code from a previous load.
                 scumCopyScanCode=0;
+                onboardingPending=false;
                 scumMapScanCode=0; scumChatScanCode=0;
                 appControls=new AppControlBindings();
                 settingsShortcutKey=0x24; pinShortcutKey=0x2D; searchShortcutKey=0x2E;
@@ -329,12 +330,15 @@ namespace ScumMiniMap {
                         }
                         if(key=="Welcomed") { foundWelcomed=true; continue; }
                         if(key=="OnboardingVersion") { wpfOnboardingVersion=val;continue; }
+                        if(key=="OnboardingPending") { if(bool.TryParse(val,out b))onboardingPending=b;continue; }
                         if(key=="HideOnboardingGuide") { if(bool.TryParse(val,out b))hideOnboardingGuide=b;continue; }
                         if(key=="RouteMode") { RoadRouteMode mode;if(Enum.TryParse(val,out mode)&&Enum.IsDefined(typeof(RoadRouteMode),mode))wpfRouteMode=mode;continue; }
                         if(key=="ManualMapPlacement") { if(bool.TryParse(val,out b))WpfManualMap=b;continue; }
                         if(key=="MapPlacementBounds") { var parts=val.Split(',');int x,y,w,h;if(parts.Length==4&&int.TryParse(parts[0],out x)&&int.TryParse(parts[1],out y)&&int.TryParse(parts[2],out w)&&int.TryParse(parts[3],out h)&&x>=-100000&&x<=100000&&y>=-100000&&y<=100000&&w>=640&&w<=32768&&h>=420&&h<=32768)WpfMapBounds=new Rectangle(x,y,w,h);continue; }
                         if(key=="RotateMinimap") { if(bool.TryParse(val,out b))wpfRotateMap=b;continue; }
                         if(key=="PoiClustering") { if(bool.TryParse(val,out b))wpfPoiClustering=b;continue; }
+                        if(key=="PoiStyle") { wpfPoiStyle=WpfPoiStyles.Parse(val);continue; }
+                        if(key=="PoiGrouping") { wpfPoiGroupAll=string.Equals(val,"All",StringComparison.OrdinalIgnoreCase);continue; }
                         if(key=="AdminToolsEnabled") { if(bool.TryParse(val,out b))adminToolsEnabled=b;continue; }
                         if(key=="AdminPanelDismissed") { adminPanelDismissedForFullMap=false;continue; }
 
@@ -441,7 +445,7 @@ namespace ScumMiniMap {
 
                 // Upgrade the old one-second default once; retain slower custom intervals.
                 copyIntervalMs=Program.UpgradeCopyInterval(copyIntervalMs,foundTrackingRevision);
-                if(!foundWelcomed) isFirstLaunch=true;
+                if(!foundWelcomed) { isFirstLaunch=true; onboardingPending=true; }
 
 
 
@@ -559,8 +563,11 @@ namespace ScumMiniMap {
                 settingsLines.Add("MapPlacementBounds="+string.Join(",",new[]{WpfMapBounds.X,WpfMapBounds.Y,WpfMapBounds.Width,WpfMapBounds.Height}));
                 settingsLines.Add("RotateMinimap="+wpfRotateMap+Environment.NewLine);
                 settingsLines.Add("OnboardingVersion="+wpfOnboardingVersion);
+                settingsLines.Add("OnboardingPending="+onboardingPending);
                 settingsLines.Add("HideOnboardingGuide="+hideOnboardingGuide);
                 settingsLines.Add("PoiClustering="+wpfPoiClustering+Environment.NewLine);
+                settingsLines.Add("PoiStyle="+WpfPoiStyles.Id(wpfPoiStyle));
+                settingsLines.Add("PoiGrouping="+(wpfPoiGroupAll?"All":"SameType"));
                 settingsLines.Add("AdminToolsEnabled="+adminToolsEnabled+Environment.NewLine+"AdminPanelDismissed="+adminPanelDismissedForFullMap+Environment.NewLine);
                 settingsLines.AddRange(new[]{"WpfDefaultsRevision="+wpfDefaultsRevision,"FullMapOpacity="+fullMapOpacity,"RouteHistoryColor="+ColorTranslator.ToHtml(routeHistoryColor),"SettingsShortcutKey="+settingsShortcutKey,"PinShortcutKey="+pinShortcutKey,"SearchShortcutKey="+searchShortcutKey,"SettingsShortcutScanCode="+settingsShortcutScanCode,"PinShortcutScanCode="+pinShortcutScanCode,"SearchShortcutScanCode="+searchShortcutScanCode});
                 settingsLines.AddRange(new[]{"DisabledWpfZones="+string.Join(";",disabledWpfZones)});

@@ -234,8 +234,8 @@ namespace ScumMiniMap {
             tacticalMap.DirectTerrain=solidTest&&(RenderCapability.Tier>>16)>0&&RenderOptions.ProcessRenderMode!=RenderMode.SoftwareOnly&&Environment.GetEnvironmentVariable("SCUM_MINIMAP_TAC_RASTER")!="1";
             tacticalMap.RouteStopAt=AddSquadStop;tacticalMap.RouteDestination=AddSquadDestination;tacticalMap.PingAt=(kind,p)=>SendPing(kind,p);tacticalMap.PingAvailable=CanSendPing;tacticalMap.RoutesRequested=ShowRoutes;
             tacticalMap.RouteNavigate=StartSquadRoute;tacticalMap.RouteRemove=RemoveOwnRouteStop;tacticalMap.RouteKind=ChangeOwnRouteKind;tacticalMap.RouteUndo=UndoOwnRouteStop;tacticalMap.RouteClear=ClearOwnRoute;tacticalMap.NavigatePeer=FollowSquadPeer;
-            tacticalMap.ClearRouteRequested=ClearMapRoute;tacticalMap.StopNavigationRequested=()=> { StopSquadNavigation();Refresh(); };tacticalMap.DeleteWaypointRequested=marker=> { engine.WpfDeleteWaypoint(marker);Refresh(); };
-            tacticalMap.NavigateAt=p=>NavigateDestination(engine.WpfClickedTarget(p,tacticalMap.MarkerHitRadius()));tacticalMap.WaypointAt=p=>ShowAddWaypoint(p);tacticalMap.ZoomRequested=d=>QueueZoom(d,true);tacticalMap.PanChanged=p=> { engine.WpfPan(p);RefreshCamera(); };
+            tacticalMap.ClearRouteRequested=ClearMapRoute;tacticalMap.StopNavigationRequested=()=> { StopSquadNavigation();Refresh(); };tacticalMap.EditWaypointRequested=marker=>Modal(BuildEditMarker(marker,null));tacticalMap.EditStopRequested=stop=>Modal(BuildEditMarker(null,stop));tacticalMap.DeleteWaypointRequested=marker=> { engine.WpfDeleteWaypoint(marker);Refresh(); };
+            tacticalMap.NavigateAt=p=>NavigateDestination(engine.WpfClickedTarget(p,tacticalMap.MarkerHitRadius()));tacticalMap.WaypointAt=p=>ShowAddWaypoint(p);tacticalMap.ZoomRequested=d=>QueueZoom(d,true);tacticalMap.FocusRequested=FocusMap;tacticalMap.PanChanged=p=> { engine.WpfPan(p);RefreshCamera(); };
             tacticalMap.NavigateShared=NavigateDestination;
             tacticalMap.AdminMenuAt=point=> {
                 var actions=engine.WpfMapAdminActions(point);if(actions.Length==0)return null;
@@ -462,13 +462,15 @@ namespace ScumMiniMap {
             for(int i=0;i<pages.Length;i++)sidebarPageButtons[pages[i]]=railButton(pageIcons[i],"tooltip:"+railKeys[i]);
             var markersRail=railButton("bookmark","tooltip:MarkerList");markersRail.Click+=(s,e)=>Modal(BuildSavedMarkers());
             var routesRail=railButton("route","tooltip:RouteList");routesRail.Click+=(s,e)=>ShowRoutes();
+            // Straight to the map-marker cards (top of Settings > Appearance).
+            var poiRail=railButton("map-pin","tooltip:MapMarkers");poiRail.Click+=(s,e)=> { settingsFocusSection="MapMarkers";try { ShowSettings(2); } finally { settingsFocusSection=null; } };
             var help=railButton("circle-help","tooltip:OpenStartupGuide");help.Click+=(s,e)=>ShowOnboarding();
             deathRemovalButton=railButton("skull","tooltip:ClearDeathMarkers");ToolTipService.SetShowOnDisabled(deathRemovalButton,true);deathRemovalButton.Click+=(s,e)=> { engine.ClearDeathMarkers();Refresh(); };
             var settings=railButton("settings","tooltip:Settings");settings.Click+=(s,e)=>ShowSettings();
             var railDivider=new Border { Height=1,Width=26,Margin=new Thickness(0,6,0,6),Background=WpfFieldTheme.Line };
             var railTop=new StackPanel();
             if(!floating) { var logo=WpfFieldTheme.Brand() as Panel;var mark=logo==null||logo.Children.Count==0?null:logo.Children[0] as FrameworkElement;if(mark!=null) { logo.Children.Remove(mark);mark.Margin=new Thickness(7,6,7,12);mark.HorizontalAlignment=HorizontalAlignment.Center;railTop.Children.Add(mark); } }
-            foreach(var item in new UIElement[]{closeOverlay,sidebarToggle,railDivider,sidebarPageButtons["map"],sidebarPageButtons["squad"],sidebarPageButtons["crosshair"],sidebarPageButtons["screen-filter"],markersRail,routesRail})railTop.Children.Add(item);
+            foreach(var item in new UIElement[]{closeOverlay,sidebarToggle,railDivider,sidebarPageButtons["map"],sidebarPageButtons["squad"],sidebarPageButtons["crosshair"],sidebarPageButtons["screen-filter"],markersRail,routesRail,poiRail})railTop.Children.Add(item);
             var railBottom=new StackPanel();foreach(var item in new UIElement[]{help,deathRemovalButton,settings})railBottom.Children.Add(item);
             var rail=new DockPanel { LastChildFill=false };DockPanel.SetDock(railTop,Dock.Top);DockPanel.SetDock(railBottom,Dock.Bottom);rail.Children.Add(railTop);rail.Children.Add(railBottom);
             ChamferBorder railSurface=null;Border railFrame;
@@ -1063,6 +1065,45 @@ namespace ScumMiniMap {
                 cards.Children.Add(card);
             }
             panel.Children.Add(cards);return panel;
+        }
+        // Map markers: style and grouping cards like the theme cards, each a live
+        // miniature drawn by the map's own marker code. A click applies at once.
+        FrameworkElement PoiMarkerPicker() {
+            var panel=new StackPanel { Tag="poi-marker-picker" };Action build=null;
+            build=()=> {
+                panel.Children.Clear();var state=engine.WpfSnapshot(true);var store=engine.WpfPoiStore;var grouping=engine.WpfPoiGroupingMode;
+                Func<string,string,FrameworkElement> heading=(title,help)=> {
+                    var head=new StackPanel { Margin=new Thickness(0,panel.Children.Count==0?0:16,0,10) };head.Children.Add(WpfFieldTheme.Text(Localization.Get(title),16,WpfFieldTheme.Ink,true));
+                    var line=WpfFieldTheme.Text(Localization.Get(help),13,WpfFieldTheme.Muted);line.TextWrapping=TextWrapping.Wrap;line.TextTrimming=TextTrimming.None;line.Margin=new Thickness(0,2,0,0);head.Children.Add(line);return head;
+                };
+                panel.Children.Add(heading("PoiStyle","PoiStyleHelp"));
+                var styles=new UniformGrid { Columns=3,Margin=new Thickness(-5,0,-5,0) };
+                for(int i=0;i<WpfPoiStyles.Ids.Length;i++) {
+                    var kind=(PoiStyleKind)i;
+                    var card=PreviewCard(WpfMapSurface.PoiPreview(geography,store,kind,PoiGrouping.SameType,84),"PoiStyle"+WpfPoiStyles.Ids[i],state.PoiStyle==kind,"poi-style:"+WpfPoiStyles.Ids[i]);
+                    card.Click+=(s,e)=> { if(engine.WpfSnapshot(true).PoiStyle==kind)return;engine.WpfPoiStyle(kind);Refresh();build(); };styles.Children.Add(card);
+                }
+                panel.Children.Add(styles);
+                panel.Children.Add(heading("PoiClustering","PoiGroupingHelp"));
+                var groups=new UniformGrid { Columns=3,Margin=new Thickness(-5,0,-5,0) };string[] groupKeys={"None","SameType","All"};
+                for(int i=0;i<groupKeys.Length;i++) {
+                    var mode=(PoiGrouping)i;
+                    var card=PreviewCard(WpfMapSurface.PoiPreview(geography,store,state.PoiStyle,mode,84),"PoiGrouping"+groupKeys[i],grouping==mode,"poi-grouping:"+groupKeys[i]);
+                    card.Click+=(s,e)=> { if(engine.WpfPoiGroupingMode==mode)return;engine.WpfPoiGrouping(mode);Refresh();build(); };groups.Children.Add(card);
+                }
+                panel.Children.Add(groups);
+            };
+            build();return panel;
+        }
+        static Button PreviewCard(FrameworkElement preview,string nameKey,bool current,string tag) {
+            var body=new StackPanel();body.Children.Add(preview);
+            var name=new DockPanel { Margin=new Thickness(2,8,2,0) };
+            if(current) { var badge=WpfFieldTheme.Text(Localization.Get("ThemeCurrent"),11,WpfFieldTheme.Accent,true);var mark=new Border { Child=badge,Background=WpfFieldTheme.AccentDim,CornerRadius=new CornerRadius(5),Padding=new Thickness(7,1,7,2),VerticalAlignment=VerticalAlignment.Center };DockPanel.SetDock(mark,Dock.Right);name.Children.Add(mark); }
+            var title=WpfFieldTheme.Text(Localization.Get(nameKey),14,WpfFieldTheme.Ink,true);title.TextTrimming=TextTrimming.CharacterEllipsis;name.Children.Add(title);body.Children.Add(name);
+            var card=new Button { Content=body,Tag=tag,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(8),Margin=new Thickness(5,0,5,10),Background=WpfFieldTheme.Raised,
+                BorderBrush=current?WpfFieldTheme.Accent:WpfFieldTheme.Line,BorderThickness=new Thickness(current?2:1),VerticalContentAlignment=VerticalAlignment.Top };
+            System.Windows.Automation.AutomationProperties.SetName(card,Localization.Get(nameKey));
+            return card;
         }
         static FrameworkElement ThemePreview(WpfThemeSpec t) {
             var stage=new Grid { Height=92,ClipToBounds=true };

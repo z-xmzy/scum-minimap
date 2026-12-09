@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.8.5] - 2026-12-09
+
+- 资源点标记新增 5 种样式：彩色圆徽（默认）、战术方块、定位针、极简图标，以及原来的经典样式；大地图和小地图一起变。Resource points get five marker styles: colour badges (default), tactical squares, map pins, minimal icons and the classic look, on both maps.
+- 缩小地图时的合并改成三选一：不合并 / 同类合并（默认）/ 全部合并。同类合并时同一种东西合成一个图标加 ×N，挤在一起的不同种类缩成小色点；放大到 4 倍及以上不再合并；点合并点会放大过去，放到最大时展开成一圈。Grouping when zoomed out is now a three-way choice: none, same kind (default) or everything. Same-kind groups show one icon with ×N and crowded mixed markers shrink to small dots; nothing groups at 4× or closer; clicking a group zooms in, or fans it out at maximum zoom.
+- 设置 → 外观新增「地图标记」分组：样式和合并方式都做成带实时预览的卡片，点一下立即生效；大地图右侧图标栏加了定位针按钮，直接打开这个分组。外观页的「界面主题」挪到最上面。Settings → Appearance has a new "Map markers" section with live preview cards for style and grouping, applied on click; a map-pin button on the large map's side rail opens it directly. The interface theme section now comes first on the Appearance page.
+- 大地图上右键自己放的标点，新增「编辑标点」：可以改名称和图标（包括一键「标记当前位置」放的点）；自己路线上的站点可以改名称，并同步给共享路线的队友。Right-click a marker you placed on the large map to edit it: change its name and icon (including one-click "Mark my position" markers); stops on your own route can be renamed, and the shared route carries the new name to your squad.
+- 「移动小地图」界面重做：小地图原地显示虚线框，上面一个小拖动标签，下面一条紧凑工具栏（四个 1 像素微调、取消、完成），不再有整条色条和多余底板。The move-minimap screen is redesigned: the minimap stays in place with a dashed outline, a small drag tab above it and one compact toolbar below (four 1-pixel nudges, cancel, done), without the full-width bar and extra panel.
+- 更新后不再弹首次使用指南：只有全新安装才会弹，新用户要走完指南才能关。The first-use guide no longer appears after an update; it shows only on a fresh install, and new users finish it before it closes.
+
 ## [2.8.4] - 2026-12-08
 
 - 地堡大地图：每次打开大地图都直接对准你所在的那一层（大小不变，不放大），不用再拖；打开后再缩小一下，回到全部楼层居中。The bunker full map now opens centred on your own floor at the usual size, so no more dragging; zoom out once to centre every floor again.

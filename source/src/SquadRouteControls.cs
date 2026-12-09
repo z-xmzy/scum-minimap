@@ -29,6 +29,7 @@ namespace ScumMiniMap {
         }
         void ChangeOwnRouteKind(bool shared) { squad.SetShared(shared);OwnRouteEdited(); }
         void RemoveOwnRouteStop(string id) { if(squad.RemoveStop(id))OwnRouteEdited(); }
+        bool RenameOwnRouteStop(string id,string name) { if(!squad.RenameStop(id,name))return false;OwnRouteEdited();return true; }
         void UndoOwnRouteStop() { squad.RemoveLast();OwnRouteEdited(); }
         void ClearOwnRoute() { ClearLocalRoute(false); }
         void ClearMapRoute() { ClearLocalRoute(true); }

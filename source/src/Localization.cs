@@ -206,6 +206,23 @@ namespace ScumMiniMap {
         static void AddInterfaceText() {
             var catalogues=new[]{StringsEn,StringsEsAr,StringsFr,StringsDe,StringsNl,StringsRu,StringsZh,StringsTr,StringsAr,StringsPt,StringsKo,StringsPl,StringsPtPt,StringsTh,StringsZhTw,StringsJa,StringsCs,StringsIt,StringsUk,StringsFi,StringsLt,StringsSw};
             string[][] entries={
+                new[]{"PoiStyle","Map marker style","资源点样式","資源點樣式"},
+                new[]{"PoiStyleClassic","Classic","经典","經典"},
+                new[]{"PoiStyleBadge","Colour badges","彩色圆徽","彩色圓徽"},
+                new[]{"PoiStyleTactical","Tactical squares","战术方块","戰術方塊"},
+                new[]{"PoiStylePin","Map pins","定位针","定位針"},
+                new[]{"PoiStyleMinimal","Minimal icons","极简图标","極簡圖示"},
+                new[]{"PoiGroupingNone","Don't group","不合并","不合併"},
+                new[]{"PoiGroupingSameType","Group the same kind","同类合并","同類合併"},
+                new[]{"PoiGroupingAll","Group everything","全部合并","全部合併"},
+                new[]{"MapMarkers","Map markers","地图标记","地圖標記"},
+                new[]{"PoiStyleHelp","How resource points look on both maps. Click a card to switch.","资源点在大地图和小地图上的样子，点卡片立即切换。","資源點在大地圖和小地圖上的樣子，點卡片立即切換。"},
+                new[]{"PoiGroupingHelp","How markers that crowd together are shown when the map is zoomed out.","缩小地图时挤在一起的标记怎么显示。","縮小地圖時擠在一起的標記怎麼顯示。"},
+                new[]{"PoiPreviewBunker","Bunker A2","地堡 A2","地堡 A2"},
+                new[]{"MarkerEditNamed","Edit marker \"{0}\"","编辑标点「{0}」","編輯標點「{0}」"},
+                new[]{"MarkerEditTitle","Edit marker","编辑标点","編輯標點"},
+                new[]{"MarkerEditHelp","Change the name and icon; the icon sets its colour. Squad mates see the new name.","改名称和图标，图标决定颜色。队友那边也会显示新名称。","改名稱和圖示，圖示決定顏色。隊友那邊也會顯示新名稱。"},
+                new[]{"MarkerEditStopHelp","A stop on your route: you can change its name, and your squad sees it on the shared route.","这是你路线上的一站：可以改名称，共享路线上的队友也会看到。","這是你路線上的一站：可以改名稱，共享路線上的隊友也會看到。"},
                 new[]{"SquadKick","Kick from squad","踢出小队","踢出小隊"},
                 new[]{"SquadKickConfirm","Kick {0} from the squad? If they are online they leave right away; if offline, when they next connect.","把 {0} 踢出小队？对方在线会马上退出，离线的话下次上线时退出。","把 {0} 踢出小隊？對方在線會馬上退出，離線的話下次上線時退出。"},
                 new[]{"SquadKickBlock","Also block them","同时拉黑","同時封鎖"},

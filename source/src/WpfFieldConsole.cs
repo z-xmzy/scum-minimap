@@ -248,7 +248,7 @@ namespace ScumMiniMap {
         }
     }
     internal sealed class WpfWindowOwner:System.Windows.Forms.IWin32Window { public IntPtr Handle { get;private set; }internal WpfWindowOwner(IntPtr handle) { Handle=handle; } }
-    internal sealed class WpfMapLabel { internal string Text;internal Point At;internal bool Major,Bounded;internal double Clearance=9,SafeWidth,SafeHeight,Angle,FontSize;internal Brush Ink,Background;internal BunkerLabel Source; }
+    internal sealed class WpfMapLabel { internal string Text;internal Point At;internal bool Major,Bounded;internal double Clearance=9,SafeWidth,SafeHeight,Angle,FontSize,Lift;internal Brush Ink,Background,Accent;internal BunkerLabel Source;internal PoiStyleKind PoiStyle; }
     internal sealed class WpfPoiCluster {
         internal DrawingPoint Point;
         internal readonly List<ScumMapMarker> Members=new List<ScumMapMarker>();
@@ -257,6 +257,16 @@ namespace ScumMiniMap {
         internal DrawingGroup Icon;
         internal int IconColor;
         internal Pen Outline;
+        // Styled markers (not Classic): family/icon/tier from WpfPoiStyles, a
+        // frozen stamp at full size and the unscaled hover radius / pin lift.
+        internal string Family,IconName;
+        internal int Tier=2;
+        internal double BaseRadius,BaseLift;
+        internal DrawingGroup Stamp;
+        // Same-type grouping: one kind's icon with a ×N badge (TypeGroup), or a
+        // small dot for a marker crowded out by more important ones (Minor).
+        internal bool TypeGroup,Minor;
+        internal DrawingGroup Badge;
     }
     internal sealed class WpfPoiCache {
         internal bool Clustering;
@@ -265,6 +275,8 @@ namespace ScumMiniMap {
         internal float Zoom;
         internal string Filter;
         internal int Count;
+        internal PoiStyleKind Style;
+        internal bool HideMinor,GroupAll;
         internal WpfPoiCluster[] Clusters;
         internal ScumMapMarker[] OrderedMarkers;
         internal Dictionary<ScumMapMarker,string> Labels;
@@ -319,7 +331,7 @@ namespace ScumMiniMap {
         string SceneContentKey() { return SceneContentKeyFor(State==null?0:State.Opacity); }
         string OverlayContentKey() {
             if(State==null)return "";
-            return string.Join("|",new object[]{Identity(State.Store),State.Store==null?"":State.Store.GetFilterHashKey(),State.Store!=null&&State.Store.MasterEnabled,State.Shape,State.Grid,State.GridLabels,State.GridOpacity,State.LabelSize,State.SmartLabels,Identity(Terrain),Identity(BaseMap),Identity(State.Bunker),Identity(State.BunkerImage),State.History,State.HistoryColor,Identity(State.Trail),State.Zones,State.Waypoints,State.Labels,State.PoiClustering,State.ZoneRevision,Identity(State.Saved),Localization.CurrentCode});
+            return string.Join("|",new object[]{Identity(State.Store),State.Store==null?"":State.Store.GetFilterHashKey(),State.Store!=null&&State.Store.MasterEnabled,State.Shape,State.Grid,State.GridLabels,State.GridOpacity,State.LabelSize,State.SmartLabels,Identity(Terrain),Identity(BaseMap),Identity(State.Bunker),Identity(State.BunkerImage),State.History,State.HistoryColor,Identity(State.Trail),State.Zones,State.Waypoints,State.Labels,State.PoiClustering,State.PoiGroupAll,State.PoiStyle,State.ZoneRevision,Identity(State.Saved),Localization.CurrentCode});
         }
         void UpdateTacticalLayers() {
             if(ActualWidth<1||ActualHeight<1)return;
@@ -380,7 +392,7 @@ namespace ScumMiniMap {
             string trailKey=camera+"|"+State.History+"|"+State.HistoryColor+"|"+Identity(State.Trail);
             bool trailChanged=trailLayerKey!=trailKey;
             if(trailChanged) { trailDrawing=new DrawingGroup();using(var dc=trailDrawing.Open())DrawMapPass(dc,MapPass.Trail);trailDrawing.Freeze();trailLayerKey=trailKey; }
-            string annotation=string.Join("|",new object[]{camera,store,State.Zones,State.Waypoints,State.Labels,State.PoiClustering,State.LabelSize,State.ZoneRevision,Identity(State.Saved),Localization.CurrentCode,CameraInteracting});
+            string annotation=string.Join("|",new object[]{camera,store,State.Zones,State.Waypoints,State.Labels,State.PoiClustering,State.PoiGroupAll,State.PoiStyle,State.LabelSize,State.ZoneRevision,Identity(State.Saved),Localization.CurrentCode,CameraInteracting});
             bool annotationChanged=annotationLayerKey!=annotation+"|"+PoiSceneBuilds;
             if(annotationChanged) {
                 annotationDrawing=new DrawingGroup();using(var dc=annotationDrawing.Open())DrawMapPass(dc,MapPass.Annotations);annotationDrawing.Freeze();annotationLayerKey=annotation+"|"+PoiSceneBuilds;AnnotationLayerBuilds++;
@@ -577,7 +589,7 @@ namespace ScumMiniMap {
             if(cameraFrame==null) { cameraFrame=new DispatcherTimer(DispatcherPriority.Render,Dispatcher) { Interval=TimeSpan.FromMilliseconds(33) };cameraFrame.Tick+=(s,e)=>PresentCameraFrame(); }
             cameraFrame.Start();
         }
-        sealed class PoiStamp { internal Point At;internal double Radius,Scale;internal DrawingGroup Icon;internal Pen Outline; }
+        sealed class PoiStamp { internal Point At;internal double Radius,Scale,BadgeScale;internal DrawingGroup Icon,Stamp,Badge;internal Pen Outline;internal int Tier; }
         sealed class PoiSceneTile { internal Rect Bounds;internal DrawingGroup Drawing; }
         static readonly System.Threading.SemaphoreSlim poiBuildSlots=new System.Threading.SemaphoreSlim(1);
         System.Threading.CancellationTokenSource poiBuild;
@@ -589,8 +601,10 @@ namespace ScumMiniMap {
             var drawing=new DrawingGroup();int index=0;
             using(var context=drawing.Open())foreach(var stamp in stamps) {
                 if((index++&127)==0)cancel.ThrowIfCancellationRequested();
+                if(stamp.Stamp!=null) { context.PushTransform(new MatrixTransform(stamp.Scale,0,0,stamp.Scale,stamp.At.X,stamp.At.Y));context.DrawDrawing(stamp.Stamp);context.Pop();continue; }
                 context.DrawEllipse(WpfFieldTheme.Ground,stamp.Outline,stamp.At,stamp.Radius,stamp.Radius);
                 context.PushTransform(new MatrixTransform(stamp.Scale,0,0,stamp.Scale,stamp.At.X,stamp.At.Y));context.DrawDrawing(stamp.Icon);context.Pop();
+                if(stamp.Badge!=null) { context.PushTransform(new MatrixTransform(stamp.BadgeScale,0,0,stamp.BadgeScale,stamp.At.X+stamp.Radius*.8,stamp.At.Y-stamp.Radius*.8));context.DrawDrawing(stamp.Badge);context.Pop(); }
             }
             drawing.Freeze();return drawing;
         }
@@ -603,9 +617,9 @@ namespace ScumMiniMap {
             if(State.Bunker==null&&!Compact&&CameraInteracting&&labelLayout!=null&&labelLayoutSide>0&&labelLayoutWidth==width&&labelLayoutHeight==height&&labelLayoutZones==State.Saved&&labelLayoutStore==State.Store&&labelLayoutBunker==State.Bunker) {
                 if(!State.Labels)return new WpfMapLabel[0];
                 double side=MapSide(State,width,height,false),scale=side/labelLayoutSide;
-                return labelLayout.Select(label=>new WpfMapLabel { Text=label.Text,Major=label.Major,At=new Point(width/2+(label.At.X-width/2)*scale+(labelLayoutCentre.X-centre.X)*side,height/2+(label.At.Y-height/2)*scale+(labelLayoutCentre.Y-centre.Y)*side) }).ToArray();
+                return labelLayout.Select(label=>new WpfMapLabel { Text=label.Text,Major=label.Major,Accent=label.Accent,PoiStyle=label.PoiStyle,At=new Point(width/2+(label.At.X-width/2)*scale+(labelLayoutCentre.X-centre.X)*side,height/2+(label.At.Y-height/2)*scale+(labelLayoutCentre.Y-centre.Y)*side) }).ToArray();
             }
-            string key=string.Join("|",new object[]{width,height,Compact,MapSide(State,width,height,Compact),centre.X,centre.Y,Rotation(State,Compact),State.Labels,State.LabelSize,State.Zones,State.Waypoints,State.PoiClustering,State.Store==null?"":State.Store.GetFilterHashKey(),Localization.CurrentCode});
+            string key=string.Join("|",new object[]{width,height,Compact,MapSide(State,width,height,Compact),centre.X,centre.Y,Rotation(State,Compact),State.Labels,State.LabelSize,State.Zones,State.Waypoints,State.PoiClustering,State.PoiGroupAll,State.PoiStyle,State.Store==null?"":State.Store.GetFilterHashKey(),Localization.CurrentCode});
             if(labelLayout==null||labelLayoutKey!=key||labelLayoutZones!=State.Saved||labelLayoutStore!=State.Store||labelLayoutBunker!=State.Bunker) {
                 labelLayout=SelectLabels(State,width,height,Compact);labelLayoutKey=key;labelLayoutZones=State.Saved;labelLayoutStore=State.Store;labelLayoutBunker=State.Bunker;labelLayoutSide=MapSide(State,width,height,Compact);labelLayoutCentre=centre;labelLayoutWidth=width;labelLayoutHeight=height;LabelLayoutBuilds++;
             }
@@ -630,42 +644,100 @@ namespace ScumMiniMap {
         }
         static readonly PoiCellComparer poiCellComparer=new PoiCellComparer();
         internal static double PoiRadius(double zoom,bool compact) { return Math.Min(compact?7.5:9, (compact?4.5:5.5)+Math.Log(Math.Max(1,zoom),2)*.8); }
+        // Styled stamps are drawn at full size times this; it follows the
+        // Classic radius (9 = full size) so markers grow with zoom as before.
+        internal static double PoiStyleScale(double zoom,bool compact) { return Math.Max(.7,PoiRadius(zoom,compact)/9); }
+        // Every style (Classic too) hides tier-3 dots (crops, spawns, materials)
+        // until the whole map is at least this many pixels across.
+        internal const double PoiMinorSide=2400;
+        internal static bool PoiHidesMinor(WpfMapState state,double side) { return side<PoiMinorSide; }
+        // Same-type grouping stops at this large-map zoom; the minimap uses the
+        // equivalent map size (a 900-pixel-high large map at this zoom).
+        internal const float PoiUngroupZoom=4f;
+        internal const double PoiUngroupSide=PoiUngroupZoom*900;
+        internal static PoiGrouping PoiGroupingOf(WpfMapState state) { return !state.PoiClustering?PoiGrouping.None:state.PoiGroupAll?PoiGrouping.All:PoiGrouping.SameType; }
+        internal static bool PoiMerges(WpfMapState state,double side,bool compact) {
+            var grouping=PoiGroupingOf(state);
+            return grouping==PoiGrouping.All||grouping==PoiGrouping.SameType&&!(compact?side>=PoiUngroupSide:state.Zoom>=PoiUngroupZoom);
+        }
+        // Same-type grouping never merges different kinds. In importance order
+        // (tier, then group size) each marker keeps its full icon when it has
+        // room; one that would cover a placed icon becomes a small dot in its
+        // family colour until zooming in makes room. Tier-1 places always stay.
+        static void DeclutterPois(List<WpfPoiCluster> clusters,double side) {
+            const double cell=32;var placed=new Dictionary<Point,List<WpfPoiCluster>>(poiCellComparer);
+            foreach(var cluster in clusters.Where(c=>c.Tier<3).OrderBy(c=>c.Tier).ThenByDescending(c=>c.Members.Count)) {
+                double x=cluster.Point.X*side,y=cluster.Point.Y*side;int gx=(int)Math.Floor(x/cell),gy=(int)Math.Floor(y/cell);bool crowded=false;
+                if(cluster.Tier>1)for(int dx=-1;dx<=1&&!crowded;dx++)for(int dy=-1;dy<=1&&!crowded;dy++) {
+                    List<WpfPoiCluster> near;if(!placed.TryGetValue(new Point(gx+dx,gy+dy),out near))continue;
+                    foreach(var other in near) { double ox=x-other.Point.X*side,oy=y-other.Point.Y*side,reach=(cluster.Radius+other.Radius)*.85;if(ox*ox+oy*oy<reach*reach) { crowded=true;break; } }
+                }
+                if(crowded) { cluster.Minor=true;cluster.Radius=4;cluster.BaseLift=0;continue; }
+                var key=new Point(gx,gy);List<WpfPoiCluster> bucket;if(!placed.TryGetValue(key,out bucket))placed.Add(key,bucket=new List<WpfPoiCluster>());bucket.Add(cluster);
+            }
+        }
         internal static WpfPoiCluster[] PoiClusters(WpfMapState state,double width,double height,bool compact) {
             if(state==null||state.Store==null||!state.Store.MasterEnabled||width<=0||height<=0)return new WpfPoiCluster[0];
-            double side=MapSide(state,width,height,compact),spacing=Math.Max(compact?36:42,Math.Min(compact?64:80,Math.Min(width,height)/(compact?5:12)));
+            double side=MapSide(state,width,height,compact),spacing=PoiSpacing(width,height,compact);
             var cache=poiCaches.GetValue(state.Store,store=>new[]{new WpfPoiCache(),new WpfPoiCache()})[compact?0:1];
-            string filter=state.Store.GetFilterHashKey();
-            if(!state.PoiClustering&&cache.Clusters!=null&&!cache.Clustering&&cache.Filter==filter&&cache.Count==state.Store.Markers.Count) {
-                double radius=PoiRadius(state.Zoom,compact);
-                if(cache.Clusters.Length>0&&cache.Clusters[0].Radius!=radius)foreach(var cluster in cache.Clusters)cluster.Radius=radius;
+            string filter=state.Store.GetFilterHashKey();var style=state.PoiStyle;bool hideMinor=PoiHidesMinor(state,side),styled=style!=PoiStyleKind.Classic;
+            bool sameType=PoiGroupingOf(state)==PoiGrouping.SameType,merge=PoiMerges(state,side,compact);
+            if(!state.PoiClustering&&cache.Clusters!=null&&!cache.Clustering&&cache.Style==style&&cache.HideMinor==hideMinor&&cache.Filter==filter&&cache.Count==state.Store.Markers.Count) {
+                if(style==PoiStyleKind.Classic) {
+                    double radius=PoiRadius(state.Zoom,compact);
+                    if(cache.Clusters.Length>0&&cache.Clusters[0].Radius!=radius)foreach(var cluster in cache.Clusters)cluster.Radius=radius;
+                } else if(cache.Zoom!=state.Zoom) { double scale=PoiStyleScale(state.Zoom,compact);foreach(var cluster in cache.Clusters)cluster.Radius=cluster.BaseRadius*scale; }
                 cache.Zoom=state.Zoom;cache.Side=side;cache.Spacing=spacing;
                 return cache.Clusters;
             }
-            if(cache.Clusters!=null&&cache.Clustering==state.PoiClustering&&cache.Side==side&&cache.Spacing==spacing&&cache.Zoom==state.Zoom&&cache.Filter==filter&&cache.Count==state.Store.Markers.Count)return cache.Clusters;
+            if(cache.Clusters!=null&&cache.Clustering==state.PoiClustering&&cache.GroupAll==state.PoiGroupAll&&cache.Style==style&&cache.HideMinor==hideMinor&&cache.Side==side&&cache.Spacing==spacing&&cache.Zoom==state.Zoom&&cache.Filter==filter&&cache.Count==state.Store.Markers.Count)return cache.Clusters;
             var bins=new Dictionary<Point,List<WpfPoiCluster>>(poiCellComparer);var clusters=new List<WpfPoiCluster>();
             if(cache.OrderedMarkers==null||cache.Filter!=filter||cache.Count!=state.Store.Markers.Count) {
                 cache.Labels=null;
                 var priorities=state.Store.CategoryById.ToDictionary(entry=>entry.Key,entry=> { string symbol=PoiSymbol(entry.Value);return symbol=="$"?0:symbol=="B"?1:symbol=="⌂"?2:3; });
                 cache.OrderedMarkers=state.Store.Markers.Where(m=>state.Store.IsCategoryEnabled(m.CategoryId)).OrderBy(m=>priorities.ContainsKey(m.CategoryId)?priorities[m.CategoryId]:3).ThenBy(m=>m.X).ThenBy(m=>m.Y).ThenBy(m=>m.Id).ToArray();
             }
+            // Styled maps: a family/icon/tier per category; tier-1 places never
+            // merge into a count, so bunkers, villages and outposts stay visible.
+            Dictionary<int,PoiKind> kinds=!styled&&!sameType&&!hideMinor?null:state.Store.CategoryById.ToDictionary(entry=>entry.Key,entry=>WpfPoiStyles.Kind(entry.Value));
+            var fallbackKind=WpfPoiStyles.Kind(null);
             foreach(var marker in cache.OrderedMarkers) {
-                if(!state.PoiClustering) { var single=new WpfPoiCluster { Point=marker.Point };single.Members.Add(marker);clusters.Add(single);continue; }
+                PoiKind kind=null;if(kinds!=null&&!kinds.TryGetValue(marker.CategoryId,out kind))kind=fallbackKind;
+                if(hideMinor&&kind.Tier>=3)continue;
+                if(!merge||kind!=null&&kind.Tier==1) { var single=new WpfPoiCluster { Point=marker.Point };single.Members.Add(marker);clusters.Add(single);continue; }
                 double x=marker.X*side,y=marker.Y*side;int bx=(int)Math.Floor(x/spacing),by=(int)Math.Floor(y/spacing);WpfPoiCluster nearest=null;double distance=spacing*spacing;
                 for(int dx=-1;dx<=1;dx++)for(int dy=-1;dy<=1;dy++) {
                     List<WpfPoiCluster> candidates;if(!bins.TryGetValue(new Point(bx+dx,by+dy),out candidates))continue;
-                    foreach(var candidate in candidates) { double cx=x-candidate.Point.X*side,cy=y-candidate.Point.Y*side,d=cx*cx+cy*cy;if(d<distance) { nearest=candidate;distance=d; } }
+                    foreach(var candidate in candidates) { if(sameType&&candidate.Members[0].CategoryId!=marker.CategoryId)continue;double cx=x-candidate.Point.X*side,cy=y-candidate.Point.Y*side,d=cx*cx+cy*cy;if(d<distance) { nearest=candidate;distance=d; } }
                 }
                 if(nearest==null) { nearest=new WpfPoiCluster { Point=marker.Point };clusters.Add(nearest);var cell=new Point(bx,by);List<WpfPoiCluster> bucket;if(!bins.TryGetValue(cell,out bucket))bins.Add(cell,bucket=new List<WpfPoiCluster>());bucket.Add(nearest); }
                 nearest.Members.Add(marker);
             }
-            foreach(var cluster in clusters) { cluster.Radius=cluster.Members.Count==1?PoiRadius(state.Zoom,compact):Math.Min(compact?10:13,(compact?7.5:9.5)+Math.Log10(cluster.Members.Count)*1.5);cluster.Mixed=cluster.Members.Any(member=>member.CategoryId!=cluster.Members[0].CategoryId); }
-            cache.Clustering=state.PoiClustering;cache.Side=side;cache.Spacing=spacing;cache.Zoom=state.Zoom;cache.Filter=filter;cache.Count=state.Store.Markers.Count;cache.Clusters=clusters.ToArray();return cache.Clusters;
+            double styleScale=PoiStyleScale(state.Zoom,compact);
+            foreach(var cluster in clusters) {
+                cluster.Mixed=cluster.Members.Any(member=>member.CategoryId!=cluster.Members[0].CategoryId);
+                int count=cluster.Members.Count;cluster.TypeGroup=sameType&&count>1;
+                if(kinds!=null) {
+                    PoiKind kind;if(!kinds.TryGetValue(cluster.Members[0].CategoryId,out kind))kind=fallbackKind;
+                    if(count>1&&!sameType) { cluster.Family=WpfPoiStyles.DominantFamily(cluster.Members,state.Store.CategoryById);cluster.Tier=2; }
+                    else { cluster.Family=kind.Family;cluster.IconName=kind.Icon;cluster.Tier=kind.Tier; }
+                }
+                if(!styled) { cluster.Radius=count==1||cluster.TypeGroup?PoiRadius(state.Zoom,compact):Math.Min(compact?10:13,(compact?7.5:9.5)+Math.Log10(count)*1.5);continue; }
+                int drawn=cluster.TypeGroup?1:count;
+                cluster.BaseRadius=WpfPoiStyles.HitRadius(style,cluster.Tier,drawn);
+                // A pin's head sits above its tip (the map point): hover there.
+                cluster.BaseLift=style==PoiStyleKind.Pin&&drawn==1&&cluster.Tier<3?(cluster.Tier==1?15:11)*1.35:0;
+                cluster.Radius=cluster.BaseRadius*styleScale;
+            }
+            if(sameType)DeclutterPois(clusters,side);
+            cache.Style=style;cache.HideMinor=hideMinor;cache.GroupAll=state.PoiGroupAll;cache.Clustering=state.PoiClustering;cache.Side=side;cache.Spacing=spacing;cache.Zoom=state.Zoom;cache.Filter=filter;cache.Count=state.Store.Markers.Count;cache.Clusters=clusters.ToArray();return cache.Clusters;
         }
         internal DrawingGroup BaseMap;
         internal WpfTerrainTiles Terrain;
         internal Action<DrawingPoint> PanChanged;
         internal Action ClearRouteRequested,StopNavigationRequested;
-        internal Action<MapZone> DeleteWaypointRequested;
+        internal Action<MapZone> DeleteWaypointRequested,EditWaypointRequested;
+        internal Action<SharedMapMarker> EditStopRequested;
         internal Action<string> HoverChanged;
         internal void ClearHover() { ToolTip=null;hoverText=null;if(HoverChanged!=null)HoverChanged(null); }
         long lastHover;
@@ -675,7 +747,8 @@ namespace ScumMiniMap {
             var store=State.Store;var parts=new List<string>();double side=MapSide(State,ActualWidth,ActualHeight,Compact);
             foreach(var shared in State.SharedMarkers.Where(sharedItem=>MarkerDistance(new DrawingPoint((float)sharedItem.X,(float)sharedItem.Y),at)<=14/side))parts.Add(SharedMarkerLabel(shared));
             if(store==null||!store.MasterEnabled)return parts.Count==0?null:string.Join(Environment.NewLine,parts);
-            double hit=18/side;var cluster=Index(PoiClusters(State,ActualWidth,ActualHeight,Compact)).Query(new Rect(at.X-hit,at.Y-hit,hit*2,hit*2)).Where(c=>MarkerDistance(c.Point,at)<=(c.Radius+3)/side).OrderBy(c=>MarkerDistance(c.Point,at)).FirstOrDefault();
+            int leg=SpiderLegAt(at);
+            var cluster=leg>=0?spiderLegs[leg]:SpiderValid()?null:PoiClusterAt(at);
             var marker=cluster==null?null:cluster.Members[0];
             if(cluster!=null&&cluster.Members.Count>1) { parts.Add(cluster.Members.Count.ToString(CultureInfo.CurrentCulture)+" × "+string.Join(", ",cluster.Members.Select(m=>Localization.GetMapObjectName(m.Title)).Distinct().Take(6))+(cluster.Members.Count>6?" …":""));marker=null; }
             if(marker!=null) { ScumMapCategory category;store.CategoryById.TryGetValue(marker.CategoryId,out category);parts.Add(Localization.GetMapObjectName(marker.Title));if(category!=null)parts.Add(Localization.GetCategoryName(category.Name)); }
@@ -684,6 +757,87 @@ namespace ScumMiniMap {
                 parts.Add(Localization.GetMapObjectName(habitat.Name)+": "+string.Join(", ",species));
             }
             return parts.Count==0?null:string.Join(Environment.NewLine,parts.Distinct());
+        }
+        // The marker (single or group) under a map point, using each style's hit area.
+        internal WpfPoiCluster PoiClusterAt(DrawingPoint at) {
+            if(State==null||State.Store==null||!State.Store.MasterEnabled)return null;
+            double side=MapSide(State,ActualWidth,ActualHeight,Compact);if(side<=0)return null;
+            double lift=PoiStyleScale(State.Zoom,Compact)/side,hit=(State.PoiStyle==PoiStyleKind.Classic?18:40)/side;
+            Func<WpfPoiCluster,DrawingPoint> hitPoint=c=>c.BaseLift>0?new DrawingPoint(c.Point.X,(float)(c.Point.Y-c.BaseLift*lift)):c.Point;
+            return Index(PoiClusters(State,ActualWidth,ActualHeight,Compact)).Query(new Rect(at.X-hit,at.Y-hit,hit*2,hit*2)).Where(c=>MarkerDistance(hitPoint(c),at)<=(c.Radius+3)/side).OrderBy(c=>MarkerDistance(hitPoint(c),at)).FirstOrDefault();
+        }
+        // Clicking a group on the large map zooms in until its members separate
+        // (centred on them). When the map cannot zoom further the members fan
+        // out around the group (spiderfy) until the next click.
+        internal Func<DrawingPoint,float,bool> FocusRequested;
+        WpfPoiCluster spiderSource;WpfPoiCluster[] spiderLegs,spiderLayout;Vector[] spiderOffsets;double spiderSide;
+        internal int SpiderLegCount { get { return spiderLegs==null?0:spiderLegs.Length; } }
+        static readonly Brush spiderShade=Frozen(new SolidColorBrush(Color.FromArgb(0x8C,0x0B,0x10,0x0E)));
+        static readonly Pen spiderLeader=Frozen(new Pen(new SolidColorBrush(Color.FromArgb(0xB4,0xFF,0xFF,0xFF)),1.2));
+        static T Frozen<T>(T value) where T:Freezable { value.Freeze();return value; }
+        internal void CloseSpider() { if(spiderLegs==null)return;spiderSource=null;spiderLegs=spiderLayout=null;spiderOffsets=null;RequestRedraw(); }
+        bool SpiderValid() {
+            if(spiderLegs==null)return false;
+            if(Compact||State==null||State.Bunker!=null||State.Store==null||!State.Store.MasterEnabled)return false;
+            // Any zoom, resize, filter or style change rebuilds the layout and closes the fan.
+            if(Math.Abs(MapSide(State,ActualWidth,ActualHeight,false)-spiderSide)>.5)return false;
+            return object.ReferenceEquals(PoiClusters(State,ActualWidth,ActualHeight,false),spiderLayout);
+        }
+        int SpiderLegAt(DrawingPoint at) {
+            if(!SpiderValid())return -1;
+            double side=spiderSide,lift=PoiStyleScale(State.Zoom,false);int best=-1;double nearest=double.MaxValue;
+            for(int i=0;i<spiderLegs.Length;i++) {
+                var leg=spiderLegs[i];double x=spiderSource.Point.X+spiderOffsets[i].X/side,y=spiderSource.Point.Y+(spiderOffsets[i].Y-leg.BaseLift*lift)/side;
+                double distance=Math.Sqrt((x-at.X)*(x-at.X)+(y-at.Y)*(y-at.Y));
+                if(distance<=(leg.Radius+4)/side&&distance<nearest) { best=i;nearest=distance; }
+            }
+            return best;
+        }
+        internal static double PoiSpacing(double width,double height,bool compact) { return Math.Max(compact?36:42,Math.Min(compact?64:80,Math.Min(width,height)/(compact?5:12))); }
+        internal bool ExpandPoiGroup(DrawingPoint at) {
+            if(Compact||State==null||State.Bunker!=null)return false;
+            var cluster=PoiClusterAt(at);if(cluster==null||cluster.Members.Count<2||cluster.Minor)return false;
+            double side=MapSide(State,ActualWidth,ActualHeight,false);if(side<=0)return false;
+            float minX=cluster.Members.Min(m=>m.X),maxX=cluster.Members.Max(m=>m.X),minY=cluster.Members.Min(m=>m.Y),maxY=cluster.Members.Max(m=>m.Y);
+            double extent=Math.Max(maxX-minX,maxY-minY)*side,zoom=Math.Max(1,State.Zoom);
+            if(extent>=1) {
+                // Like web maps: fit the members into the middle 60% of the view, at
+                // least 1.5x; same type needs no more than the zoom where grouping stops.
+                double wanted=Math.Max(zoom*.6*Math.Min(ActualWidth,ActualHeight)/extent,zoom*1.5);
+                if(PoiGroupingOf(State)==PoiGrouping.SameType)wanted=Math.Min(wanted,Math.Max(PoiUngroupZoom*1.02,zoom*1.5));
+                if(FocusRequested!=null&&FocusRequested(new DrawingPoint((minX+maxX)/2,(minY+maxY)/2),(float)wanted))return true;
+            }
+            OpenSpider(cluster);return true;
+        }
+        void OpenSpider(WpfPoiCluster source) {
+            double side=MapSide(State,ActualWidth,ActualHeight,false),scale=PoiStyleScale(State.Zoom,false);var style=State.PoiStyle;
+            var members=source.Members.Take(48).ToArray();var legs=new WpfPoiCluster[members.Length];var offsets=new Vector[members.Length];
+            for(int i=0;i<members.Length;i++) {
+                ScumMapCategory category;State.Store.CategoryById.TryGetValue(members[i].CategoryId,out category);var kind=WpfPoiStyles.Kind(category);int tier=Math.Min(kind.Tier,2);
+                var leg=new WpfPoiCluster { Point=members[i].Point,Family=kind.Family,IconName=kind.Icon,Tier=tier };leg.Members.Add(members[i]);
+                if(style==PoiStyleKind.Classic)leg.Radius=PoiRadius(State.Zoom,false);
+                else { leg.BaseRadius=WpfPoiStyles.HitRadius(style,tier,1);leg.BaseLift=style==PoiStyleKind.Pin?(tier==1?15:11)*1.35:0;leg.Radius=leg.BaseRadius*scale; }
+                legs[i]=leg;
+            }
+            double gap=legs.Max(l=>l.Radius)*2+8;
+            if(legs.Length<=8) {
+                double ring=Math.Max(gap*1.4,gap*legs.Length/(2*Math.PI));
+                for(int i=0;i<legs.Length;i++) { double angle=2*Math.PI*i/legs.Length-Math.PI/2;offsets[i]=new Vector(ring*Math.Cos(angle),ring*Math.Sin(angle)); }
+            } else {
+                // Archimedean spiral: neighbours one gap apart along the curve and between turns.
+                double angle=0,length=gap*1.4;
+                for(int i=0;i<legs.Length;i++) { double step=gap/length;angle+=step;length+=gap*step/(2*Math.PI);offsets[i]=new Vector(length*Math.Cos(angle),length*Math.Sin(angle)); }
+            }
+            spiderSource=source;spiderLegs=legs;spiderOffsets=offsets;spiderSide=side;spiderLayout=PoiClusters(State,ActualWidth,ActualHeight,false);
+            ClearHover();RequestRedraw();
+        }
+        void DrawSpider(DrawingContext dc,Func<DrawingPoint,Point> point) {
+            if(!SpiderValid()) { spiderSource=null;spiderLegs=spiderLayout=null;spiderOffsets=null;return; }
+            var anchor=point(spiderSource.Point);double reach=spiderOffsets.Max(o=>o.Length)+spiderLegs.Max(l=>l.Radius)+10;
+            dc.DrawEllipse(spiderShade,null,anchor,reach,reach);
+            foreach(var offset in spiderOffsets)dc.DrawLine(spiderLeader,anchor,anchor+offset);
+            dc.DrawEllipse(Brushes.White,null,anchor,2.5,2.5);
+            for(int i=0;i<spiderLegs.Length;i++) { ScumMapCategory category;State.Store.CategoryById.TryGetValue(spiderLegs[i].Members[0].CategoryId,out category);DrawPoi(dc,anchor+spiderOffsets[i],category,spiderLegs[i]); }
         }
         // Aircraft (see FlightDetector) are drawn as a small plane instead of the arrow.
         internal static void DrawPlayer(DrawingContext dc, Point p, double yaw, Brush ink,
@@ -832,6 +986,14 @@ namespace ScumMiniMap {
             menu.Items.Add(new Separator());var clear=new MenuItem { Header=Localization.Get("WpfClearRoute"),IsEnabled=State!=null&&(State.Target!=null||State.LocalRoute.Length>0) };clear.Click+=(s,e)=> { if(ClearRouteRequested!=null)ClearRouteRequested(); };menu.Items.Add(clear);
             var saved=State==null||State.Saved==null?null:State.Saved.Where(z=>z.Points!=null&&z.Points.Length==1&&MarkerDistance(target,z.Centroid)<=14/MapSide(State,ActualWidth,ActualHeight,Compact)).OrderByDescending(z=>z.IsDeathMarker).ThenBy(z=>MarkerDistance(target,z.Centroid)).FirstOrDefault();
             if(saved!=null&&MarkerDistance(target,saved.Centroid)<=14/MapSide(State,ActualWidth,ActualHeight,Compact)) { var delete=new MenuItem { Header=Localization.T("DeleteWaypointNamed",saved.DisplayName) };delete.Click+=(s,e)=> { if(DeleteWaypointRequested!=null)DeleteWaypointRequested(saved); };menu.Items.Add(delete); }
+            // Edit a marker you placed: a saved marker (name and icon) or a stop of your own route (name).
+            double reach=State==null?0:14/MapSide(State,ActualWidth,ActualHeight,Compact);
+            var editable=State==null||State.Saved==null?null:State.Saved.Where(z=>z.Points!=null&&z.Points.Length==1&&!z.IsDeathMarker&&!MapWindow.WpfCustomZone(z)&&MarkerDistance(target,z.Centroid)<=reach).OrderBy(z=>MarkerDistance(target,z.Centroid)).FirstOrDefault();
+            var ownStop=editable!=null||State==null||State.LocalRoute==null?null:State.LocalRoute.Where(m=>m.OwnerId==null&&SquadState.IsStop(m)&&MarkerDistance(new DrawingPoint((float)m.X,(float)m.Y),target)<=reach).OrderBy(m=>MarkerDistance(new DrawingPoint((float)m.X,(float)m.Y),target)).FirstOrDefault();
+            if(editable!=null&&EditWaypointRequested!=null||ownStop!=null&&EditStopRequested!=null) {
+                var edit=new MenuItem { Header=Localization.T("MarkerEditNamed",editable!=null?editable.DisplayName:ownStop.Name),Tag="marker-edit" };
+                edit.Click+=(s,e)=> { if(editable!=null)EditWaypointRequested(editable);else EditStopRequested(ownStop); };menu.Items.Insert(1,edit);
+            }
             if(AdminMenuAt!=null) { var admin=AdminMenuAt(target);if(admin!=null) { menu.Items.Add(new Separator());menu.Items.Add(admin); } }
             return menu;
         }
@@ -956,7 +1118,12 @@ namespace ScumMiniMap {
         }
         internal void EndPointer(Point p) {
             if(!drag.HasValue)return;MovePointer(p);bool click=!dragging;CancelPointer();DrawingPoint target;
-            if(click&&TryMapPoint(p,out target)) { if(HitsDestination(target)&&ClearRouteRequested!=null)ClearRouteRequested();else NavigateTo(target); }
+            if(click&&spiderLegs!=null) {
+                // An open fan: a leg navigates to that marker, anywhere else just folds it.
+                int leg=TryMapPoint(p,out target)?SpiderLegAt(target):-1;var legs=spiderLegs;CloseSpider();
+                if(leg>=0)NavigateTo(legs[leg].Members[0].Point);return;
+            }
+            if(click&&TryMapPoint(p,out target)) { if(HitsDestination(target)&&ClearRouteRequested!=null)ClearRouteRequested();else if(!ExpandPoiGroup(target))NavigateTo(target); }
         }
         internal void CancelPointer() { drag=null;dragging=false; }
         internal WpfMapSurface() {
@@ -971,12 +1138,68 @@ namespace ScumMiniMap {
             ToolTipService.SetInitialShowDelay(this,250);ToolTipService.SetShowDuration(this,30000);
             MouseLeftButtonUp+=(s,e)=> { if(!drag.HasValue)return;EndPointer(e.GetPosition(this));ReleaseMouseCapture();e.Handled=true; };
             LostMouseCapture+=(s,e)=> { CancelPointer();contextPointer=null; };
-            IsVisibleChanged+=(s,e)=> { if(!IsVisible) { CloseContextMenu();CancelPointer();EndCameraFrames();ResetCameraScenes(); } };
+            IsVisibleChanged+=(s,e)=> { if(!IsVisible) { CloseContextMenu();CancelPointer();EndCameraFrames();ResetCameraScenes();CloseSpider(); } };
             Unloaded+=(s,e)=> { EndCameraFrames();ResetPoiStream();ClearTacticalLayers(); };
         }
         protected override void OnRender(DrawingContext dc) {
             base.OnRender(dc);
+            if(PreviewClusters!=null) { DrawPoiPreview(dc);return; }
             UpdateTacticalLayers();
+        }
+        // Settings previews: a fixed little scene drawn by this surface's own marker and
+        // label code over a crop of the island overview, so the cards follow any change
+        // to the marker styles. Points are fractions of the card.
+        internal DrawingGroup PreviewMap;internal DrawingPoint PreviewMapCentre;internal double PreviewMapSpan=.1;
+        internal Point[] PreviewPoints;internal WpfPoiCluster[] PreviewClusters;internal ScumMapCategory[] PreviewCategories;
+        internal Point PreviewLabelAt;internal string PreviewLabel;internal Brush PreviewLabelAccent;
+        static readonly Brush previewShade=Frozen(new SolidColorBrush(Color.FromArgb(0x70,0x0B,0x10,0x0E)));
+        static readonly Brush previewGround=Frozen(new SolidColorBrush(Color.FromRgb(0x1E,0x26,0x22)));
+        void DrawPoiPreview(DrawingContext dc) {
+            double w=ActualWidth,h=ActualHeight;if(w<1||h<1||State==null)return;
+            dc.PushClip(new RectangleGeometry(new Rect(0,0,w,h),6,6));dc.DrawRectangle(previewGround,null,new Rect(0,0,w,h));
+            if(PreviewMap!=null) {
+                double scale=w/(PreviewMapSpan*1024);
+                dc.PushTransform(new MatrixTransform(scale,0,0,scale,w/2-PreviewMapCentre.X*1024*scale,h/2-PreviewMapCentre.Y*1024*scale));dc.DrawDrawing(PreviewMap);dc.Pop();
+                dc.DrawRectangle(previewShade,null,new Rect(0,0,w,h));
+            }
+            for(int i=0;i<PreviewClusters.Length;i++)DrawPoi(dc,new Point(PreviewPoints[i].X*w,PreviewPoints[i].Y*h),PreviewCategories[i],PreviewClusters[i]);
+            if(PreviewLabel!=null) {
+                var at=new Point(PreviewLabelAt.X*w,PreviewLabelAt.Y*h);double size=Math.Max(6,State.LabelSize)+2;
+                if(State.PoiStyle==PoiStyleKind.Classic)Label(dc,PreviewLabel,at,WpfFieldTheme.Ink,size,null,true);
+                else PoiNameLabel(dc,new WpfMapLabel { Text=PreviewLabel,PoiStyle=State.PoiStyle,Accent=PreviewLabelAccent },at,size);
+            }
+            dc.Pop();
+        }
+        // The scene: a bunker with its name, a fuel station, three vehicles close
+        // together and two different kinds crowding each other.
+        static readonly int[] previewIds={1,8,7,7,7,33,762};
+        static readonly Point[] previewSpots={new Point(.24,.42),new Point(.78,.26),new Point(.66,.66),new Point(.72,.76),new Point(.63,.82),new Point(.38,.76),new Point(.44,.68)};
+        internal static WpfMapSurface PoiPreview(DrawingGroup map,ScumMapStore store,PoiStyleKind style,PoiGrouping grouping,double height) {
+            var surface=new WpfMapSurface { Height=height,HorizontalAlignment=HorizontalAlignment.Stretch,IsHitTestVisible=false,Focusable=false };
+            surface.State=new WpfMapState { PoiStyle=style,Zoom=2.5f,LabelSize=10 };surface.PreviewMap=map;surface.PreviewMapCentre=new DrawingPoint(.5f,.5f);
+            var categories=new ScumMapCategory[previewIds.Length];
+            for(int i=0;i<previewIds.Length;i++) {
+                ScumMapCategory category=null;if(store!=null)store.CategoryById.TryGetValue(previewIds[i],out category);
+                categories[i]=category??new ScumMapCategory { Id=previewIds[i],Section="",Name=previewIds[i]==1?"Bunker":previewIds[i]==8?"Fuel":"",ColorBackground=unchecked((int)0xFFA4B1BC) };
+            }
+            if(store!=null) { var bunker=store.Markers.Where(m=>m.CategoryId==1).OrderBy(m=>(m.X-.5)*(m.X-.5)+(m.Y-.5)*(m.Y-.5)).FirstOrDefault();if(bunker!=null)surface.PreviewMapCentre=new DrawingPoint(bunker.X,bunker.Y); }
+            Func<int[],bool,bool,WpfPoiCluster> group=(members,typeGroup,minor)=> {
+                var cluster=new WpfPoiCluster();foreach(int i in members)cluster.Members.Add(new ScumMapMarker { Id=-1-i,CategoryId=previewIds[i],X=(float)previewSpots[i].X,Y=(float)previewSpots[i].Y });
+                int count=members.Length;var kind=WpfPoiStyles.Kind(categories[members[0]]);
+                cluster.Mixed=members.Any(i=>previewIds[i]!=previewIds[members[0]]);cluster.TypeGroup=typeGroup;cluster.Minor=minor;
+                if(count>1&&!typeGroup) { cluster.Family="veh";cluster.Tier=2; } else { cluster.Family=kind.Family;cluster.IconName=kind.Icon;cluster.Tier=kind.Tier; }
+                cluster.Radius=minor?4:count==1||typeGroup?PoiRadius(2.5,false):Math.Min(13,9.5+Math.Log10(count)*1.5);
+                return cluster;
+            };
+            var clusters=new List<WpfPoiCluster>();var points=new List<Point>();var kinds=new List<ScumMapCategory>();
+            Action<int[],bool,bool> add=(members,typeGroup,minor)=> { clusters.Add(group(members,typeGroup,minor));points.Add(new Point(members.Average(i=>previewSpots[i].X),members.Average(i=>previewSpots[i].Y)));kinds.Add(categories[members[0]]); };
+            if(grouping==PoiGrouping.None)foreach(int i in new[]{1,2,3,4,5,6,0})add(new[]{i},false,false);
+            else if(grouping==PoiGrouping.SameType) { add(new[]{6},false,true);add(new[]{1},false,false);add(new[]{2,3,4},true,false);add(new[]{5},false,false);add(new[]{0},false,false); }
+            else { add(new[]{1},false,false);add(new[]{2,3,4,5,6},false,false);add(new[]{0},false,false); }
+            surface.PreviewClusters=clusters.ToArray();surface.PreviewPoints=points.ToArray();surface.PreviewCategories=kinds.ToArray();
+            surface.PreviewLabel=Localization.Get("PoiPreviewBunker");surface.PreviewLabelAccent=WpfPoiStyles.FamilyBrush(WpfPoiStyles.Kind(categories[0]).Family);
+            surface.PreviewLabelAt=style==PoiStyleKind.Pin?new Point(.31,.05):new Point(.32,.33);
+            return surface;
         }
         void DrawMap(DrawingContext dc) {
             DrawMapPass(dc,MapPass.All);
@@ -1039,9 +1262,9 @@ namespace ScumMiniMap {
             }
             if(State.Store!=null&&State.Store.MasterEnabled) {
                 if(!Compact)DrawRetainedPois(dc,side,left,top,w,h);
-                else foreach(var cluster in VisiblePoiClusters(State,w,h,Compact)) {
-                    var at=point(cluster.Point);var screen=RotatePoint(at,rotation,w,h);
-                    if(screen.X<-14||screen.Y<-14||screen.X>w+14||screen.Y>h+14)continue;
+                else foreach(var cluster in VisiblePoiClusters(State,w,h,Compact).OrderByDescending(c=>c.Minor?4:c.Tier)) {
+                    var at=point(cluster.Point);var screen=RotatePoint(at,rotation,w,h);double reach=cluster.Stamp!=null||State.PoiStyle!=PoiStyleKind.Classic?36:14;
+                    if(screen.X<-reach||screen.Y<-reach||screen.X>w+reach||screen.Y>h+reach)continue;
                     ScumMapCategory category;State.Store.CategoryById.TryGetValue(cluster.Members[0].CategoryId,out category);DrawPoi(dc,at,category,cluster);
                 }
 
@@ -1060,6 +1283,7 @@ namespace ScumMiniMap {
                     var anchor=point(MapWindow.ToMap(new Position {X=label.Source.X,Y=label.Source.Y}));
                     dc.DrawLine(new Pen(label.Ink,1),anchor,at);
                 }
+                if(label.Accent!=null) { PoiNameLabel(dc,label,at,Math.Max(6,State.LabelSize)+2);continue; }
                 Label(dc,label.Text,at,label.Ink??(label.Major?WpfFieldTheme.Ink:WpfFieldTheme.Muted),label.FontSize>0?label.FontSize:Math.Max(6,State.LabelSize)+(label.Major?2:0),label.Background,State.Bunker==null && label.Background==null);
             }
             }
@@ -1121,6 +1345,7 @@ namespace ScumMiniMap {
                 Label(dc,death.DisplayName,p+new Vector(12,-21),ink,Compact?11:13);
             }
             }
+            if((pass==MapPass.All||pass==MapPass.Live)&&!Compact&&spiderLegs!=null)DrawSpider(dc,point);
             if((pass==MapPass.All||pass==MapPass.Live)&&Compact&&State.Compass)Label(dc,"N",new Point(w/2-7,h/2-Math.Min(w,h)/2+10),WpfFieldTheme.Ink,11);
             dc.Pop(); // Map bounds: edge guidance belongs to the viewport, including transparent margins.
             dc.Pop(); // Map rotation.
@@ -1208,11 +1433,19 @@ namespace ScumMiniMap {
                 if(MapWindow.WpfCustomZone(zone)?!state.Zones:zone.Points.Length==1&&!state.Waypoints)continue;
                 candidates.Add(new WpfMapLabel { Text=zone.DisplayName,At=screen(MapWindow.WpfZoneCentre(zone)),Major=zone.Points.Length>1,Clearance=zone.Points.Length==1&&!MapWindow.WpfCustomZone(zone)?18:9 });
             }
-            if(state.Store!=null&&state.Store.MasterEnabled)foreach(var cluster in VisiblePoiClusters(state,width,height,compact)) {
-                var marker=cluster.Members.FirstOrDefault(m=>m.CategoryId==27||m.CategoryId==26||m.CategoryId==80)??cluster.Members[0];
-                var at=screen(marker.Point);if(at.X<0||at.Y<0||at.X>width||at.Y>height)continue;
-                string name=PoiLabel(state,marker,compact);if(string.IsNullOrWhiteSpace(name))continue;
-                candidates.Add(new WpfMapLabel { Text=name,At=at,Major=marker.CategoryId==27||marker.CategoryId==26||marker.CategoryId==80 });
+            if(state.Store!=null&&state.Store.MasterEnabled) {
+                var style=state.PoiStyle;double styleScale=PoiStyleScale(state.Zoom,compact);
+                foreach(var cluster in VisiblePoiClusters(state,width,height,compact)) {
+                    // Styled maps name only tier-1 places (they are never merged).
+                    if(style!=PoiStyleKind.Classic&&(cluster.Members.Count!=1||cluster.Tier!=1||cluster.Family==null))continue;
+                    // A crowded marker shrunk to a dot carries no name.
+                    if(cluster.Minor)continue;
+                    var marker=cluster.Members.FirstOrDefault(m=>m.CategoryId==27||m.CategoryId==26||m.CategoryId==80)??cluster.Members[0];
+                    var at=screen(marker.Point);if(at.X<0||at.Y<0||at.X>width||at.Y>height)continue;
+                    string name=PoiLabel(state,marker,compact);if(string.IsNullOrWhiteSpace(name))continue;
+                    if(style==PoiStyleKind.Classic)candidates.Add(new WpfMapLabel { Text=name,At=at,Major=marker.CategoryId==27||marker.CategoryId==26||marker.CategoryId==80 });
+                    else candidates.Add(new WpfMapLabel { Text=name,At=at,Major=true,Accent=WpfPoiStyles.FamilyBrush(cluster.Family),PoiStyle=style,Clearance=cluster.BaseRadius*styleScale+4,Lift=style==PoiStyleKind.Pin?15*2.35*styleScale+3:0 });
+                }
             }
             var result=new List<WpfMapLabel>();var occupied=new List<Rect>();var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var item in candidates.Where(c=>c.At.X>=0&&c.At.Y>=0&&c.At.X<=width&&c.At.Y<=height).OrderByDescending(c=>c.Source!=null&&(c.Source.Kind=="entrance"||c.Source.Kind=="medcab")).ThenByDescending(c=>c.Major).ThenBy(c=>(c.At-new Point(width/2,height/2)).LengthSquared)) {
@@ -1232,10 +1465,13 @@ namespace ScumMiniMap {
                 var text=LabelText(item.Text,item.Major?size+2:size,WpfFieldTheme.Ink);
                 double labelWidth=Math.Min(220,text.Width)+8,labelHeight=text.Height+4;
                 double gap=item.Clearance;
-                foreach(var offset in new[]{new Vector(gap,-labelHeight),new Vector(gap,8),new Vector(-labelWidth-gap,-labelHeight),new Vector(-labelWidth-gap,8)}) {
+                var offsets=new[]{new Vector(gap,-labelHeight),new Vector(gap,8),new Vector(-labelWidth-gap,-labelHeight),new Vector(-labelWidth-gap,8)};
+                // Pin labels sit centred above the pin head first.
+                if(item.Lift>0)offsets=new[]{new Vector(4-labelWidth/2,-item.Lift-labelHeight)}.Concat(offsets).ToArray();
+                foreach(var offset in offsets) {
                     var at=item.At+offset;var box=new Rect(at.X-4,at.Y-1,labelWidth,labelHeight);
                     if(box.Left<0||box.Top<0||box.Right>width||box.Bottom>height||occupied.Any(r=>r.IntersectsWith(box)))continue;
-                    result.Add(new WpfMapLabel { Text=item.Text,At=at,Major=item.Major,Ink=item.Ink,Source=item.Source });occupied.Add(box);names.Add(item.Text);break;
+                    result.Add(new WpfMapLabel { Text=item.Text,At=at,Major=item.Major,Ink=item.Ink,Source=item.Source,Accent=item.Accent,PoiStyle=item.PoiStyle });occupied.Add(box);names.Add(item.Text);break;
                 }
                 if(result.Count>=Math.Max(2,Math.Min(compact?3:60,(int)(width*height/(compact?24000:14000)))))break;
             }
@@ -1263,6 +1499,22 @@ namespace ScumMiniMap {
             if(labelTexts.TryGetValue(key,out result))return result;
             result=new FormattedText(text,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,labelTypeface,size,ink,1.0) { MaxTextWidth=220,MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis };
             if(labelTexts.Count>=1024)labelTexts.Remove(labelTextOrder.Dequeue());labelTexts.Add(key,result);labelTextOrder.Enqueue(key);return result;
+        }
+        static readonly Brush poiLabelPlate=FrozenBrush(Color.FromArgb(0xE6,0x0F,0x15,0x13)),poiLabelBubbleInk=FrozenBrush(Color.FromRgb(0x18,0x20,0x1C));
+        static Brush FrozenBrush(Color color) { var brush=new SolidColorBrush(color);brush.Freeze();return brush; }
+        // Names of tier-1 places in the styled marker sets: Badge white and
+        // Minimal family-coloured outlined text, Tactical a dark plate with a
+        // family bar, Pin a white bubble.
+        void PoiNameLabel(DrawingContext dc,WpfMapLabel label,Point at,double size) {
+            var style=label.PoiStyle;
+            if(style!=PoiStyleKind.Tactical&&style!=PoiStyleKind.Pin) { Label(dc,label.Text,at,style==PoiStyleKind.Minimal?label.Accent:Brushes.White,size,null,true);return; }
+            var screen=RotatePoint(at,renderRotation,ActualWidth,ActualHeight);
+            if(screen.X<-228||screen.X>ActualWidth+4||screen.Y<-size*3||screen.Y>ActualHeight+1)return;
+            var f=LabelText(label.Text,size,style==PoiStyleKind.Pin?poiLabelBubbleInk:Brushes.White);double width=Math.Min(220,f.Width),height=f.Height+2;
+            dc.PushTransform(new RotateTransform(-renderRotation,at.X,at.Y));
+            if(style==PoiStyleKind.Tactical) { dc.DrawRectangle(poiLabelPlate,null,new Rect(at.X-7,at.Y-1,width+11,height));dc.DrawRectangle(label.Accent,null,new Rect(at.X-7,at.Y-1,3,height)); }
+            else dc.DrawRoundedRectangle(Brushes.White,null,new Rect(at.X-6,at.Y-1,width+12,height),height/2,height/2);
+            dc.DrawText(f,at);dc.Pop();
         }
         static readonly Dictionary<string,Brush> roomColours=new Dictionary<string,Brush>();
         // Bunker labels drawn as a marker with a leader line to their name.
@@ -1307,16 +1559,35 @@ namespace ScumMiniMap {
         static readonly Dictionary<string,Pen> poiOutlinePens=new Dictionary<string,Pen>();
         void DrawPoi(DrawingContext dc,Point at,ScumMapCategory category,WpfPoiCluster cluster) {
             EnsurePoiAssets(category,cluster);
+            if(cluster.Stamp!=null) {
+                // Styled stamp: frozen at full size, scaled and kept upright.
+                double size=PoiStyleScale(State.Zoom,Compact);var place=new Matrix(size,0,0,size,0,0);if(renderRotation!=0)place.Rotate(-renderRotation);place.Translate(at.X,at.Y);
+                dc.PushTransform(new MatrixTransform(place));dc.DrawDrawing(cluster.Stamp);dc.Pop();return;
+            }
             double radius=cluster.Radius;
             dc.DrawEllipse(WpfFieldTheme.Ground,cluster.Outline,at,radius,radius);
-            double scale=(cluster.Members.Count>1?(Compact?9:11):radius*1.45)/12;
+            double scale=(cluster.Members.Count>1&&!cluster.TypeGroup?(Compact?9:11):radius*1.45)/12;
             var transform=new Matrix(scale,0,0,scale,0,0);if(renderRotation!=0)transform.Rotate(-renderRotation);transform.Translate(at.X,at.Y);
             dc.PushTransform(new MatrixTransform(transform));dc.DrawDrawing(cluster.Icon);dc.Pop();
+            if(cluster.Badge!=null) {
+                double size=PoiStyleScale(State.Zoom,Compact);var badge=new Matrix(size,0,0,size,radius*.8,-radius*.8);if(renderRotation!=0)badge.Rotate(-renderRotation);badge.Translate(at.X,at.Y);
+                dc.PushTransform(new MatrixTransform(badge));dc.DrawDrawing(cluster.Badge);dc.Pop();
+            }
         }
         void EnsurePoiAssets(ScumMapCategory category,WpfPoiCluster cluster) {
+            var style=State==null?PoiStyleKind.Classic:State.PoiStyle;
+            if(style!=PoiStyleKind.Classic&&cluster.Family!=null) {
+                // Clusters are rebuilt when the style changes, so a stamp never outlives its style.
+                string icon=cluster.IconName??"map-pin";
+                if(cluster.Stamp==null)cluster.Stamp=cluster.Minor?WpfPoiStyles.Marker(style,cluster.Family,icon,3):cluster.TypeGroup?WpfPoiStyles.TypeGroup(style,cluster.Family,icon,cluster.Tier,cluster.Members.Count):cluster.Members.Count>1?WpfPoiStyles.Cluster(style,cluster.Family,cluster.Members.Count):WpfPoiStyles.Marker(style,cluster.Family,icon,cluster.Tier);
+                if(cluster.Stamp!=null)return;
+            }
             int color=category==null?unchecked((int)0xFFA4B1BC):category.ColorBackground;
+            // Classic: a crowded marker is a small dot; a same-type group keeps the symbol and gets a ×N badge.
+            if(cluster.Minor) { if(cluster.Stamp==null)cluster.Stamp=WpfPoiStyles.Dot(Color.FromRgb((byte)(color>>16),(byte)(color>>8),(byte)color));return; }
+            if(cluster.TypeGroup&&cluster.Badge==null)cluster.Badge=WpfPoiStyles.CountBadge(PoiStyleKind.Classic,cluster.Family,cluster.Members.Count);
             if(cluster.Icon==null) {
-                string label=cluster.Members.Count>1?(cluster.Members.Count>99?"99+":cluster.Members.Count.ToString(CultureInfo.InvariantCulture)):PoiSymbol(category);
+                string label=cluster.Members.Count>1&&!cluster.TypeGroup?(cluster.Members.Count>99?"99+":cluster.Members.Count.ToString(CultureInfo.InvariantCulture)):PoiSymbol(category);
                 string key=label;
                 DrawingGroup icon;
                 if(!poiIcons.TryGetValue(key,out icon)) {
@@ -1529,6 +1800,8 @@ namespace ScumMiniMap {
         System.Drawing.Rectangle lastHudBounds;
         Window tactical,hud;
         Window settingsWindow;
+        // A section to scroll to when the settings window opens (the map's "Map markers" button).
+        string settingsFocusSection;
         volatile bool settingsToggleOpen;
         WpfMapSurface tacticalMap,hudMap;
         Action<bool,bool> syncMapChrome;
@@ -1617,8 +1890,24 @@ namespace ScumMiniMap {
             if(!tactical) { engine.WpfZoom(false,direction);RefreshCamera();return; }
             if(tacticalMap.State!=null&&tacticalMap.State.Bunker!=null) { engine.WpfZoom(true,direction);RefreshCamera();return; }
             float current=zoomAnimating?zoomTarget:(tacticalMap.State!=null?tacticalMap.State.Zoom:engine.WpfFullMapZoom);
-            zoomTarget=ClampZoom(current*(float)Math.Pow(1f+engine.WpfZoomStepPercent/100f,direction));
-            if(zoomTarget<=1.0001f&&(current<=1.0001f&&direction<0)) { zoomTarget=1f; }
+            zoomPanTo=null;
+            float target=ClampZoom(current*(float)Math.Pow(1f+engine.WpfZoomStepPercent/100f,direction));
+            if(target<=1.0001f&&(current<=1.0001f&&direction<0)) { target=1f; }
+            StartZoom(target);
+        }
+        // Clicking a marker group: glide to the group while zooming in. False
+        // when the map is already at (or near) its zoom limit.
+        DrawingPoint? zoomPanTo;DrawingPoint zoomPanFrom;double zoomPanStart;
+        bool FocusMap(DrawingPoint centre,float zoom) {
+            if(disposed||tacticalMap==null||tacticalMap.State==null||tacticalMap.State.Bunker!=null)return false;
+            float current=zoomAnimating?zoomTarget:tacticalMap.State.Zoom,target=ClampZoom(zoom);
+            if(target<=current*1.05f)return false;
+            zoomPanFrom=WpfMapSurface.CameraCentre(tacticalMap.State,tacticalMap.ActualWidth,tacticalMap.ActualHeight,false);zoomPanTo=centre;
+            zoomPanStart=Math.Log(Math.Max(1,zoomAnimating?zoomValue:tacticalMap.State.Zoom));
+            StartZoom(target);return true;
+        }
+        void StartZoom(float target) {
+            zoomTarget=target;
             tacticalMap.ZoomGestureActive=true;
             // Decode the destination's terrain tiles while the animation runs, so
             // the settled frame is complete instead of sharpening tile by tile.
@@ -1658,6 +1947,11 @@ namespace ScumMiniMap {
                 zoomFallback.Stop();zoomFallback.Start();
             }
             ZoomFramesAdvanced++;
+            if(zoomPanTo.HasValue) {
+                double span=Math.Log(zoomTarget)-zoomPanStart,t=!zoomAnimating||Math.Abs(span)<1e-6?1:Math.Max(0,Math.Min(1,(Math.Log(Math.Max(1,zoomValue))-zoomPanStart)/span));
+                var to=zoomPanTo.Value;engine.WpfPan(new DrawingPoint((float)(zoomPanFrom.X+(to.X-zoomPanFrom.X)*t),(float)(zoomPanFrom.Y+(to.Y-zoomPanFrom.Y)*t)));
+                if(t>=1)zoomPanTo=null;
+            }
             engine.WpfZoomTo(true,(float)zoomValue);
             RefreshCamera();
         }
@@ -2245,22 +2539,44 @@ StyleFollow();
             try { Modal(BuildHudMoveEditor()); }finally { hudMoving=false;SyncHudVisibility(true);Refresh(); }
         }
         Window BuildHudMoveEditor() {
-            var state=engine.WpfSnapshot(false);const double head=28,tools=156;
-            var window=Window(Localization.Get("WpfMoveMinimap"),Math.Max(state.HudWidth,300),state.HudHeight+(state.Status?60:0)+head+tools);window.Tag="hud-move";
+            // The minimap stays exactly where it is, outlined, with a small drag tab above it and one
+            // compact toolbar below. Everything else is see-through, so no panel sticks out past the map.
+            var state=engine.WpfSnapshot(false);const double head=28,gap=8,tools=54;var t=WpfFieldTheme.Current;
+            double mapHeight=state.HudHeight+(state.Status?60:0),width=Math.Max(state.HudWidth,264);
+            var window=Window(Localization.Get("WpfMoveMinimap"),width,head+mapHeight+gap+tools);window.Tag="hud-move";
+            window.AllowsTransparency=true;window.Background=Brushes.Transparent;
             window.MinWidth=window.Width;window.MinHeight=window.Height;window.ResizeMode=ResizeMode.NoResize;window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=hud.Left;window.Top=hud.Top-head;
-            var layout=new DockPanel { Background=WpfFieldTheme.Ground };
-            // The 28 px handle sits exactly above the HUD, so Done can subtract it again.
-            var grip=new DockPanel();var gripIcon=WpfIcons.Create("move",13,WpfFieldTheme.AccentInk);gripIcon.Margin=new Thickness(10,0,8,0);gripIcon.VerticalAlignment=VerticalAlignment.Center;DockPanel.SetDock(gripIcon,Dock.Left);grip.Children.Add(gripIcon);
-            var gripText=WpfFieldTheme.Text(Localization.Get("WpfDragMinimap"),12,WpfFieldTheme.AccentInk,true);gripText.VerticalAlignment=VerticalAlignment.Center;grip.Children.Add(gripText);
-            var handle=new Border { Background=WpfFieldTheme.Accent,Height=head,Cursor=Cursors.SizeAll,Child=grip };handle.MouseLeftButtonDown+=(s,e)=> { if(e.ButtonState==MouseButtonState.Pressed)window.DragMove(); };DockPanel.SetDock(handle,Dock.Top);layout.Children.Add(handle);
+            double radius=Math.Min(t.ControlRadius,10);
+            var layout=new DockPanel { Background=Brushes.Transparent,LastChildFill=false };
+            // The 28 px strip sits exactly above the HUD, so Done can subtract it again.
+            var grip=new StackPanel { Orientation=Orientation.Horizontal };var gripIcon=WpfIcons.Create("move",13,WpfFieldTheme.Accent);gripIcon.Margin=new Thickness(0,0,7,0);gripIcon.VerticalAlignment=VerticalAlignment.Center;grip.Children.Add(gripIcon);
+            var gripText=WpfFieldTheme.Text(Localization.Get("WpfDragMinimap"),12,WpfFieldTheme.Ink,true);gripText.VerticalAlignment=VerticalAlignment.Center;grip.Children.Add(gripText);
+            var tab=new Border { Background=WpfFieldTheme.Glass,BorderBrush=WpfFieldTheme.Accent,BorderThickness=new Thickness(1,1,1,0),CornerRadius=new CornerRadius(radius,radius,0,0),Padding=new Thickness(10,0,12,0),Height=head,HorizontalAlignment=HorizontalAlignment.Left,Cursor=Cursors.SizeAll,Child=grip,Tag="hud-move-grip" };
+            tab.MouseLeftButtonDown+=(s,e)=> { if(e.ButtonState==MouseButtonState.Pressed)window.DragMove(); };DockPanel.SetDock(tab,Dock.Top);layout.Children.Add(tab);
+            var preview=new Grid { Width=state.HudWidth,Height=mapHeight,HorizontalAlignment=HorizontalAlignment.Left };preview.RowDefinitions.Add(new RowDefinition { Height=new GridLength(state.StatusAbove&&state.Status?60:state.HudHeight) });preview.RowDefinitions.Add(new RowDefinition { Height=new GridLength(state.StatusAbove&&state.Status?state.HudHeight:state.Status?60:0) });
+            var map=new WpfMapSurface { Compact=true,BaseMap=geography,Terrain=terrain,State=state };Grid.SetRow(map,state.StatusAbove&&state.Status?1:0);preview.Children.Add(map);
+            var info=WpfFieldTheme.Card(WpfFieldTheme.Text(state.Location,14),new Thickness(12));Grid.SetRow(info,state.StatusAbove&&state.Status?0:1);info.Visibility=state.Status?Visibility.Visible:Visibility.Collapsed;preview.Children.Add(info);
+            // A dashed accent outline over the map marks it as movable without shifting it.
+            System.Windows.Shapes.Shape outline;double side=Math.Min(state.HudWidth,state.HudHeight);
+            if(state.Shape=="Circle")outline=new System.Windows.Shapes.Ellipse { Width=side,Height=side };else outline=new System.Windows.Shapes.Rectangle { RadiusX=WpfMapSurface.HudCorner,RadiusY=WpfMapSurface.HudCorner };
+            outline.Stroke=WpfFieldTheme.Accent;outline.StrokeThickness=2;outline.StrokeDashArray=new DoubleCollection{4,3};outline.IsHitTestVisible=false;Grid.SetRow(outline,Grid.GetRow(map));preview.Children.Add(outline);
+            preview.Background=Brushes.Transparent;preview.Cursor=Cursors.SizeAll;preview.MouseLeftButtonDown+=(s,e)=> { if(e.ButtonState==MouseButtonState.Pressed)window.DragMove(); };
+            DockPanel.SetDock(preview,Dock.Top);layout.Children.Add(preview);
+            // Toolbar: four 1 px nudges in a row, then Cancel and Done.
+            var row=new DockPanel { LastChildFill=false };var nudges=new StackPanel { Orientation=Orientation.Horizontal,Tag="pixel-nudges",VerticalAlignment=VerticalAlignment.Center };
+            int[] xs={-1,0,0,1},ys={0,-1,1,0};string[] icons={"chevron-left","chevron-up","chevron-down","chevron-right"};
+            for(int i=0;i<4;i++) {
+                int dx=xs[i],dy=ys[i];var button=WpfFieldTheme.Button("",()=>NudgeWindow(window,dx,dy));button.MinWidth=0;button.MinHeight=0;button.Width=30;button.Height=30;button.Padding=new Thickness(0);button.Margin=new Thickness(0,0,3,0);button.Tag="nudge:"+dx+":"+dy;
+                button.Content=WpfIcons.Create(icons[i],15,WpfFieldTheme.Ink);button.ToolTip=Localization.Get("PixelNudge")+" (1 px)";System.Windows.Automation.AutomationProperties.SetName(button,Localization.Get("PixelNudge")+" · "+(dx!=0?"X "+dx:"Y "+dy));nudges.Children.Add(button);
+            }
+            DockPanel.SetDock(nudges,Dock.Left);row.Children.Add(nudges);
             var done=WpfKit.Primary(Localization.Get("Done"),()=> { var source=HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle());var location=source.CompositionTarget.TransformToDevice.Transform(new Point(window.Left,window.Top+head));engine.WpfMoveHud((int)Math.Round(location.X),(int)Math.Round(location.Y));window.Close(); },"check");
-            done.HorizontalAlignment=HorizontalAlignment.Stretch;
-            var nudges=BuildPixelNudges((dx,dy)=>NudgeWindow(window,dx,dy),32);nudges.Margin=new Thickness(0);nudges.VerticalAlignment=VerticalAlignment.Center;
-            var hint=WpfKit.Mono("Esc · "+Localization.Get("Cancel"),11,WpfFieldTheme.Muted);hint.HorizontalAlignment=HorizontalAlignment.Center;hint.Margin=new Thickness(0,8,0,0);
-            var finish=new StackPanel { VerticalAlignment=VerticalAlignment.Center,MinWidth=112,Margin=new Thickness(12,0,0,0) };finish.Children.Add(done);finish.Children.Add(hint);
-            var bar=new DockPanel { Margin=new Thickness(14,10,14,10),LastChildFill=false };DockPanel.SetDock(finish,Dock.Right);bar.Children.Add(finish);DockPanel.SetDock(nudges,Dock.Left);bar.Children.Add(nudges);
-            var tray=new Border { Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(0,1,0,0),Height=tools,Child=bar };DockPanel.SetDock(tray,Dock.Bottom);layout.Children.Add(tray);
-            var preview=new Grid { Width=state.HudWidth,HorizontalAlignment=HorizontalAlignment.Left };preview.RowDefinitions.Add(new RowDefinition { Height=new GridLength(state.StatusAbove&&state.Status?60:state.HudHeight) });preview.RowDefinitions.Add(new RowDefinition { Height=new GridLength(state.StatusAbove&&state.Status?state.HudHeight:state.Status?60:0) });var map=new WpfMapSurface { Compact=true,BaseMap=geography,Terrain=terrain,State=state };Grid.SetRow(map,state.StatusAbove&&state.Status?1:0);preview.Children.Add(map);var info=WpfFieldTheme.Card(WpfFieldTheme.Text(state.Location,14),new Thickness(12));Grid.SetRow(info,state.StatusAbove&&state.Status?0:1);info.Visibility=state.Status?Visibility.Visible:Visibility.Collapsed;preview.Children.Add(info);preview.Cursor=Cursors.SizeAll;preview.MouseLeftButtonDown+=(s,e)=> { if(e.ButtonState==MouseButtonState.Pressed)window.DragMove(); };layout.Children.Add(preview);window.Content=layout;return window;
+            done.MinWidth=0;done.MinHeight=32;done.Padding=new Thickness(12,4,14,4);done.VerticalAlignment=VerticalAlignment.Center;done.ToolTip="Enter";DockPanel.SetDock(done,Dock.Right);row.Children.Add(done);
+            var cancel=IconButton("x",null,30,15);cancel.Margin=new Thickness(0,0,6,0);cancel.VerticalAlignment=VerticalAlignment.Center;cancel.ToolTip=Localization.Get("Cancel")+" (Esc)";System.Windows.Automation.AutomationProperties.SetName(cancel,Localization.Get("Cancel"));cancel.Tag="hud-move-cancel";cancel.Click+=(s,e)=>window.Close();DockPanel.SetDock(cancel,Dock.Right);row.Children.Add(cancel);
+            var toolbar=new Border { Background=WpfFieldTheme.Glass,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(radius),Padding=new Thickness(8,0,8,0),Height=tools,Width=width,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,gap,0,0),Child=row,Tag="hud-move-toolbar" };
+            DockPanel.SetDock(toolbar,Dock.Top);layout.Children.Add(toolbar);
+            window.PreviewKeyDown+=(s,e)=> { if(e.Key==Key.Enter) { done.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));e.Handled=true; } };
+            window.Content=layout;return window;
         }
         void ShowSquadEntry(bool create) { Modal(BuildSquadEntry(create)); }
         void ShowPrivatePositions() {
@@ -2755,12 +3071,14 @@ StyleFollow();
 
                     section("SettingsStartup",startup,true);
                 } else if(index==2) {
+                    // Interface theme first, then map markers (style and grouping cards with live previews).
                     var themes=new StackPanel();themes.Children.Add(ThemePicker(window));section("UiTheme",themes,true);
+                    var mapMarkers=new StackPanel();mapMarkers.Children.Add(PoiMarkerPicker());section("MapMarkers",mapMarkers,true);
                     var positioning=new StackPanel();var placement=WpfFieldTheme.Button(Localization.Get("MapPlacement"),()=>Modal(BuildMapPlacement()));placement.Tag="text:MapPlacement";WpfFieldTheme.IconLabel(placement,"map",false,15);placement.Margin=new Thickness(0,4,0,10);positioning.Children.Add(placement);var move=WpfFieldTheme.Button(Localization.Get("WpfMoveMinimap"),ShowMoveHud);move.Tag="text:WpfMoveMinimap";WpfFieldTheme.IconLabel(move,"move",false,15);move.Margin=new Thickness(0,0,0,4);positioning.Children.Add(move);section("SettingsPositioning",positioning,true);
                     var compact=new StackPanel();AddAppearanceControls(compact,state);var cluster=compact.Children.OfType<CheckBox>().Single(c=>c.Tag as string=="poi-clustering");compact.Children.Remove(cluster);
                     settingsPreview=new WpfMapSurface {Compact=true,BaseMap=geography,Terrain=terrain,Width=210,Height=210,HorizontalAlignment=HorizontalAlignment.Left,Tag="settings-preview"};compact.Children.Insert(0,settingsPreview);
                     foreach(var setting in settings.Where(item=>item.GroupKey=="SecAppearance"))addNative(compact,setting);section("SecAppearance",compact,true);
-                    var layers=new StackPanel();layers.Children.Add(cluster);var markers=new StackPanel();var zones=new StackPanel();
+                    var layers=new StackPanel();var markers=new StackPanel();var zones=new StackPanel();
                     string[] markerKeys={"HistoryEnabled","HistoryHover","HistoryDuration","HistoryClear","ShowCustomWaypoints","CustomWaypointsDescription","RouteGuidanceColor","PlayerMarkerColor","RouteHistoryColor"};
                     string[] zoneKeys={"MapZonesScreenshot","EnableZoneTsv","ClearAllCustomZones"};
                     foreach(var setting in settings.Where(item=>item.GroupKey=="SecMapZones"))addNative(markerKeys.Any(key=>SettingHasKey(setting,key))?markers:zoneKeys.Any(key=>SettingHasKey(setting,key))?zones:layers,setting);
@@ -2789,7 +3107,13 @@ StyleFollow();
             };
             nav.SelectionChanged+=(sender,e)=> {var selected=nav.SelectedItem as ListBoxItem;var tag=selected==null?null:selected.Tag as string;if(!selecting&&tag!=null&&tag.StartsWith("settings-category:",StringComparison.Ordinal))page(int.Parse(tag.Substring(18),CultureInfo.InvariantCulture));};
             window.PreviewKeyDown+=(sender,e)=> {if(e.Key==Key.Tab&&(Keyboard.Modifiers&ModifierKeys.Control)!=0) {int position=Array.IndexOf(order,currentPage);int requested=order[(position+((Keyboard.Modifiers&ModifierKeys.Shift)!=0?order.Length-1:1))%order.Length];page(requested);if(currentPage==requested)items[currentPage].Focus();e.Handled=true;} };
-            page(initial);window.Activated+=(sender,e)=> {if(settingsRevision!=engine.WpfSettingsRevision)page(currentPage);};window.Closed+=(sender,e)=>settingsPreview=null;window.Content=root;return window;
+            page(initial);window.Activated+=(sender,e)=> {if(settingsRevision!=engine.WpfSettingsRevision)page(currentPage);};window.Closed+=(sender,e)=>settingsPreview=null;window.Content=root;
+            string focusKey=settingsFocusSection;settingsFocusSection=null;
+            if(focusKey!=null)window.ContentRendered+=(sender,e)=> {
+                var target=body.Children.OfType<Expander>().FirstOrDefault(x=>(x.Tag as string)=="settings-section:"+focusKey);if(target==null)return;
+                target.IsExpanded=true;scroll.UpdateLayout();var top=target.TransformToAncestor(scroll).Transform(new Point(0,0)).Y;scroll.ScrollToVerticalOffset(Math.Max(0,scroll.VerticalOffset+top-8));
+            };
+            return window;
         }
         void AddAppearanceControls(StackPanel body,WpfMapState state) {
                         var rotate=new CheckBox { Content=Localization.Get("RotateMinimap"),IsChecked=state.RotateMap,Margin=new Thickness(0,8,0,8),Tag="rotate-minimap" };
@@ -3020,10 +3344,17 @@ StyleFollow();
             window.Activated+=(s,e)=>SetSetupInputFocus(true);window.Deactivated+=(s,e)=>SetSetupInputFocus(false);
             window.Loaded+=(s,e)=>FocusInteractive(window);
             window.ContentRendered+=(s,e)=>FocusInteractive(window);
+            // A new user's first-run setup has no way out but Done: the title-bar X is greyed and Alt+F4 is ignored
+            // until WpfCompleteOnboarding succeeds. App exit and disposal still close it; it shows again next launch.
+            window.SourceInitialized+=(s,e)=> { if(SetupCloseLocked())EnableMenuItem(GetSystemMenu(new WindowInteropHelper(window).Handle,false),0xF060,0x1); };
+            window.Closing+=(s,e)=> { if(SetupCloseLocked())e.Cancel=true; };
             window.Closed+=(s,e)=> {setupWindow=null;setupHasFocus=false;SyncModalInput();RefreshInputOwnership();engine.WpfSave();if(!disposed)Refresh();};
             window.Show();RefreshInputOwnership();
         }
         void ShowOnboarding() { ShowSetupWindow(true); }
+        bool SetupCloseLocked() { return !diagnostic&&!disposed&&!exitRequested&&engine.WpfNeedsOnboarding; }
+        [DllImport("user32.dll")]static extern IntPtr GetSystemMenu(IntPtr window,bool revert);
+        [DllImport("user32.dll")]static extern int EnableMenuItem(IntPtr menu,uint item,uint flags);
         internal void ShowZoneWizard(string file=null) {
             if(!application.Dispatcher.CheckAccess()) { application.Dispatcher.BeginInvoke(new Action(()=>ShowZoneWizard(file)));return; }
             if(file!=null&&Path.GetExtension(file).Equals(".tsv",StringComparison.OrdinalIgnoreCase)) { ShowZoneFile(file);return; }
@@ -3260,6 +3591,30 @@ StyleFollow();
             window.PreviewKeyDown+=(s,e)=> { if(e.Key==Key.Escape)return;e.Handled=true;if(Keyboard.Modifiers!=ModifierKeys.None) { instruction.Text=Localization.Get("ShortcutSingleKey");return; }int vk=KeyInterop.VirtualKeyFromKey(e.Key);int scan;if(!PhysicalKeyCapture.TryGet(vk,out scan)) { instruction.Text=Localization.Get("ShortcutRetry");return; }string error=validate(vk,scan);if(error==null)window.Close();else instruction.Text=error; };Modal(window);
         }
         void ShowAddWaypoint(DrawingPoint? point=null) { Modal(BuildAddWaypoint(point)); }
+        // Edit a marker from the large map's right-click menu. Saved markers (also the ones made
+        // with "Mark my position", which never asked for a name) change name and icon; a stop of
+        // your own route changes its name, and the shared route carries it to the squad.
+        Window BuildEditMarker(MapZone marker,SharedMapMarker stop) {
+            string title=Localization.Get("MarkerEditTitle");var window=Window(title,620,stop==null?500:340);window.WindowStyle=WindowStyle.SingleBorderWindow;window.Tag="marker-editor";
+            var at=marker!=null?marker.Centroid:new DrawingPoint((float)stop.X,(float)stop.Y);
+            var dialog=new WpfKit.Dialog(window,title,MarkerGrid(at)+" · "+Localization.Get(stop==null?"MarkerEditHelp":"MarkerEditStopHelp"));
+            var name=WpfKit.Input(marker!=null?marker.Name:stop.Name,"marker-editor-name",stop==null?120:96);name.MinHeight=44;name.FontSize=16;
+            System.Windows.Automation.AutomationProperties.SetName(name,S("MarkerNameLabel"));dialog.Add(WpfKit.Field(S("MarkerNameLabel"),name));
+            ListBox icons=null;
+            if(marker!=null) { icons=WpfMarkerIcons.Picker();icons.SelectedIndex=Math.Max(0,Array.IndexOf(WaypointIcons.Ids,WaypointIcons.Normalize(marker.Icon)));dialog.Add(WpfKit.Field(S("MarkerIcon"),icons)); }
+            Button save=null;bool closed=false;
+            Action commit=()=> {
+                if(closed||string.IsNullOrWhiteSpace(name.Text))return;
+                bool done=marker!=null?engine.WpfUpdateMarker(marker,name.Text,WpfMarkerIcons.Selected(icons)):RenameOwnRouteStop(stop.Id,name.Text);
+                if(done) { Refresh();window.Close(); } else name.Focus();
+            };
+            var cancel=WpfKit.Quiet(Localization.Get("Cancel"),()=>window.Close());cancel.Tag="marker-editor-cancel";dialog.AddAction(cancel);
+            save=WpfKit.Primary(S("MarkerSave"),commit,"check");save.Tag="marker-editor-save";dialog.AddAction(save);
+            name.TextChanged+=(s,e)=>save.IsEnabled=!string.IsNullOrWhiteSpace(name.Text);
+            name.PreviewKeyDown+=(s,e)=> { if(e.Key==Key.Enter) { commit();e.Handled=true; } };
+            window.ContentRendered+=(s,e)=> { name.Focus();name.SelectAll(); };window.Closed+=(s,e)=>closed=true;
+            return window;
+        }
         Window BuildSavedMarkers() {
             var window=Window(S("MarkerList"),860,640);var dialog=new WpfKit.Dialog(window,S("MarkerList"),S("MarkerHelp"));dialog.AddClose(S("Close"));
             var t=WpfFieldTheme.Current;double side=t.Uppercase?34:t.GradientAccent?28:32;

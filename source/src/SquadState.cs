@@ -92,6 +92,11 @@ namespace ScumMiniMap {
         }
         internal void ClearRoute() { stops.Clear();route=Guid.NewGuid().ToString("N"); }
         internal void RemoveLast() { if(stops.Count>0)stops.RemoveAt(stops.Count-1); }
+        internal bool RenameStop(string id,string name) {
+            int index=stops.FindIndex(m=>m.Id==id);if(index<0||name==null)return false;
+            var renamed=stops[index].Copy();renamed.Name=name.Trim();if(!SharedMapMarker.Valid(renamed))return false;
+            stops[index].Name=renamed.Name;return true;
+        }
         internal bool RemoveStop(string id) {
             int index=stops.FindIndex(m=>m.Id==id);if(index<0)return false;stops.RemoveAt(index);
             for(int i=0;i<stops.Count;i++)stops[i].Id=StopId(i,stops[i].Id.Substring(42));return true;

@@ -23,6 +23,9 @@ namespace ScumMiniMap {
         // The local player is flying an aircraft: draw a plane, not the arrow.
         internal bool Flying;
         internal bool PoiClustering=true;
+        internal PoiStyleKind PoiStyle=WpfPoiStyles.Default;
+        // With PoiClustering on: false = same-type groups (default), true = the old mixed count circles.
+        internal bool PoiGroupAll;
         internal PrivatePositions.Peer[] Peers=new PrivatePositions.Peer[0];
         // Each teammate's bunker floor, parallel to Peers (null on the surface).
         internal BunkerFloor[] PeerViews=new BunkerFloor[0];
@@ -78,6 +81,13 @@ namespace ScumMiniMap {
         int WpfTacticalOpacityValue { get { return fullMapZoom>1?100:0; } }
         internal void WpfRotate(bool enabled) { wpfRotateMap=enabled;SaveSettings(); }
         internal void WpfPoiClustering(bool enabled) { wpfPoiClustering=enabled;SaveSettings(); }
+        internal PoiStyleKind wpfPoiStyle=WpfPoiStyles.Default;
+        internal void WpfPoiStyle(PoiStyleKind style) { wpfPoiStyle=style;SaveSettings(); }
+        // Marker grouping: none / same type (default) / all. Kept as the old
+        // PoiClustering switch plus PoiGrouping, so old settings mean same type.
+        internal bool wpfPoiGroupAll;
+        internal PoiGrouping WpfPoiGroupingMode { get { return !wpfPoiClustering?PoiGrouping.None:wpfPoiGroupAll?PoiGrouping.All:PoiGrouping.SameType; } }
+        internal void WpfPoiGrouping(PoiGrouping grouping) { wpfPoiClustering=grouping!=PoiGrouping.None;if(grouping!=PoiGrouping.None)wpfPoiGroupAll=grouping==PoiGrouping.All;SaveSettings(); }
         internal void WpfDefaultColours() { routeGuidanceColor=OverlayTheme.Route;playerConeColor=OverlayTheme.Accent;routeHistoryColor=Color.FromArgb(164,177,188);SettingsChanged();SaveSettings();WpfRebuildSettings(); }
         readonly HashSet<string> disabledWpfZones=new HashSet<string>(StringComparer.Ordinal);
         sealed class ZoneKeyCache { public ZoneKeyCache() {}internal string Name,Layer,Key;internal PointF[] Points;internal PointF Centre; }
@@ -194,7 +204,7 @@ namespace ScumMiniMap {
             WpfRefreshZoneCache();
             if(tactical&&wpfFollowPlayer&&position!=null)fullMapPan=ToMap(position);
             var state=new WpfMapState { Position=position,Updated=updated,Flying=flight.Flying,Target=searchTarget,Route=activeRoute,Calculating=routeCalculating,
-                RotateMap=wpfRotateMap,PoiClustering=wpfPoiClustering,ZoneRevision=wpfZoneRevision,CustomZonesExpanded=sidebarZonesExpanded,CustomZones=cachedZoneOptions,
+                RotateMap=wpfRotateMap,PoiClustering=wpfPoiClustering,PoiGroupAll=wpfPoiGroupAll,PoiStyle=wpfPoiStyle,ZoneRevision=wpfZoneRevision,CustomZonesExpanded=sidebarZonesExpanded,CustomZones=cachedZoneOptions,
                 Grid=gridBorders,GridLabels=gridLabels,GridOpacity=gridOpacity,LabelSize=labelSize,SmartLabels=smartLabelLod,Zones=showZones,Waypoints=showCustomWaypoints,History=locationHistory,Labels=showZoneLabels,Tracking=TrackingEnabled,
                 Heading=showHeading,Compass=showCompass,Status=showStatus,StatusAbove=statusPos=="Above",HudWidth=overlay.MinimapBounds.Width,HudHeight=overlay.MinimapBounds.Height,HudLeft=overlay.MinimapBounds.Left,HudTop=overlay.MinimapBounds.Top,PlayerColor=playerConeColor.ToArgb(),RouteColor=routeGuidanceColor.ToArgb(),Store=scumMap,Saved=cachedVisibleZones,
                 HistoryColor=routeHistoryColor.ToArgb(),TrackingStatus=WpfTrackingStatus(),TrackingPaused=IntensiveWorkPaused||chat.Paused||inventoryInputLocked,
@@ -259,8 +269,11 @@ namespace ScumMiniMap {
         bool hideOnboardingGuide;
         internal bool WpfHideOnboardingGuide { get { return hideOnboardingGuide; } }
         internal void WpfSetHideOnboardingGuide(bool hide) { hideOnboardingGuide=hide;SaveSettings(); }
-        internal bool WpfNeedsOnboarding { get { return isFirstLaunch || wpfOnboardingVersion!=VersionString; } }
-        internal bool WpfCompleteOnboarding() { string previous=wpfOnboardingVersion;bool first=isFirstLaunch;wpfOnboardingVersion=VersionString;isFirstLaunch=false;if(SaveSettings())return true;wpfOnboardingVersion=previous;isFirstLaunch=first;return false; }
+        // Only a brand-new profile (no settings.ini, or one that was never welcomed) gets the automatic guide.
+        // It stays pending until Done, so closing it early shows it again next launch; updates never re-show it.
+        bool onboardingPending;
+        internal bool WpfNeedsOnboarding { get { return isFirstLaunch || onboardingPending; } }
+        internal bool WpfCompleteOnboarding() { string previous=wpfOnboardingVersion;bool first=isFirstLaunch,pending=onboardingPending;wpfOnboardingVersion=VersionString;isFirstLaunch=false;onboardingPending=false;if(SaveSettings())return true;wpfOnboardingVersion=previous;isFirstLaunch=first;onboardingPending=pending;return false; }
         internal void WpfPreviewPosition(string value) { if(!diagnosticMode)throw new InvalidOperationException("Preview requires diagnostic mode.");Accept(value);zoom=targetZoom=4f;autoZoom=false; }
         internal void WpfTactical(bool active) { fullMapActive=active;Native.CancelActiveCopy();inputGeneration++;fallbackKeysArmed=false; }
         internal void WpfZoom(bool tactical,int direction) {

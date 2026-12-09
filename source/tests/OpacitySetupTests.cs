@@ -53,6 +53,10 @@ class OpacitySetupTests {
             Call(runtime,"SetSetupInputFocus",false);Check(!setup.Topmost&&!(bool)Get(Get(runtime,"engine"),"panelOpening"),"Alt-Tab releases setup's topmost state and game input protection");
             setup.WindowState=WindowState.Minimized;Call(runtime,"ShowSetupWindow",true);Pump();Check(Object.ReferenceEquals(setup,Get(runtime,"setupWindow"))&&setup.WindowState==WindowState.Normal&&setup.Topmost&&Above(setup,game),"Reopening restores and raises the same setup window above the running game");
             var child=(Window)Call(runtime,"BuildSettings",0);bool childAbove=false;child.ContentRendered+=(s,e)=> {childAbove=child.Topmost&&child.Owner==setup&&Above(child,setup);child.Close();};Call(runtime,"Modal",child);Check(childAbove,"Tools opened from setup stay above their topmost parent");
+            var setupEngine=Get(runtime,"engine");bool wasPending=(bool)Get(setupEngine,"onboardingPending");Set(runtime,"diagnostic",false);Set(setupEngine,"onboardingPending",true);
+            try { setup.Close();Pump();Check(setup.IsVisible&&Object.ReferenceEquals(setup,Get(runtime,"setupWindow")),"A new user's first-run setup cannot be closed before Done"); }
+            finally { Set(runtime,"diagnostic",true);Set(setupEngine,"onboardingPending",wasPending); }
+            Check(!(bool)Call(runtime,"SetupCloseLocked"),"Setup closes normally once the first-run guide is no longer pending");
             setup.Close();Pump();Check(Get(runtime,"setupWindow")==null&&!(bool)Get(Get(runtime,"engine"),"panelOpening"),"Closing setup clears the input and window state");
             // Hosted CI has no stable interactive foreground; Windows may choose
             // another service-desktop window when the last dialog closes.
