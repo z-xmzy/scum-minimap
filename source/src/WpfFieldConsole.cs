@@ -1823,6 +1823,10 @@ namespace ScumMiniMap {
         Border hudStatus;
         Border nativeLocationCard;
         TextBlock targetTitle,targetDetail,hudLocation,hudSector,routePreviewTitle,routePreviewDetail,tacticalLocation;
+        TextBlock hudToast;
+        DockPanel hudLocationRow;
+        string hudToastSource,hudToastShortSource;
+        double hudToastWidth;
         WpfSatnavTicker hudRoute;
         Border targetCard,routePreviewCard;
         Border hoverCard;
@@ -2043,6 +2047,7 @@ namespace ScumMiniMap {
             application=Application.Current??new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };themeResources=WpfFieldTheme.Resources();application.Resources.MergedDictionaries.Add(themeResources);
             engine=new MapWindow(folder,diagnostic);var handle=engine.Handle;engine.WpfInitializeDefaults();
             if(!diagnostic)try { relayGroups=new RelayGroupStore(engine.WpfDataFolder); }catch(Exception error) { Program.LogException("RestorePrivateGroups",error); }
+            StartServerProfiles();
             if(!diagnostic)zoneFolder=new AppZoneFolder(AppDomain.CurrentDomain.BaseDirectory);
             if(diagnostic)((System.Windows.Forms.Timer)typeof(MapWindow).GetField("timer",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(engine)).Stop();
             // MapWindow already loads the world navigation layers on a worker thread; waiting for
@@ -2061,7 +2066,7 @@ namespace ScumMiniMap {
             WireTactical();
             refresh=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(250) };refresh.Tick+=(s,e)=> {
                 // DispatcherTimer does not schedule its next tick if its callback escapes.
-                try { Refresh(); }catch(Exception error) { if(refreshClock.ElapsedMilliseconds>=nextRefreshError) { nextRefreshError=refreshClock.ElapsedMilliseconds+10000;Program.LogException("WpfRefresh",error); } }
+                try { TickServerProfiles();Refresh(); }catch(Exception error) { if(refreshClock.ElapsedMilliseconds>=nextRefreshError) { nextRefreshError=refreshClock.ElapsedMilliseconds+10000;Program.LogException("WpfRefresh",error); } }
             };
             if(!diagnostic) {
                 refresh.Start();
@@ -2072,7 +2077,10 @@ namespace ScumMiniMap {
             using(var runtime=new WpfFieldConsoleRuntime(folder)) {
                 Active=runtime;
                 runtime.StartViews();
-                Program.CompletePostUpdate(folder,runtime.ShowPostUpdate);
+                runtime.postUpdateFolder=folder;
+                try { runtime.postUpdatePending=System.IO.File.Exists(System.IO.Path.Combine(folder,"update-result.txt")); }
+                catch(Exception error) { Program.LogException("PostUpdate",error); }
+                if(!runtime.postUpdatePending)Program.CompletePostUpdate(folder,runtime.ShowPostUpdate);
                 if(runtime.engine.WpfNeedsOnboarding)runtime.ShowSetupWindow(false);
                 runtime.application.Run();Active=null;
             }
@@ -2319,10 +2327,14 @@ namespace ScumMiniMap {
             deathRemovalButton.IsEnabled=state.Saved.Any(marker=>marker.IsDeathMarker);if(chromeLanguage!=Localization.CurrentCode) { chromeLanguage=Localization.CurrentCode;RefreshLocalizedChrome(tactical);if(settingsWindow!=null)RefreshLocalizedChrome(settingsWindow); }
             if(fullView) { string key=VisualIdentity(state);if(key!=tacticalVisualIdentity) { tacticalVisualIdentity=key;tacticalMap.PublishState(state); } }
             if(diagnostic||hud.IsVisible) { string key=VisualIdentity(compact);if(key!=hudVisualIdentity) { hudVisualIdentity=key;hudMap.State=compact;hudMap.InvalidateVisual(); } }
-            hud.Width=compact.HudWidth;hud.Height=compact.HudHeight+(compact.Status?60:0);
-            hudLayout.RowDefinitions[0].Height=new GridLength(compact.StatusAbove&&compact.Status?60:compact.HudHeight);
-            hudLayout.RowDefinitions[1].Height=new GridLength(compact.StatusAbove&&compact.Status?compact.HudHeight:compact.Status?60:0);
-            Grid.SetRow(hudMap,compact.StatusAbove&&compact.Status?1:0);Grid.SetRow(hudFrame,Grid.GetRow(hudMap));SyncHudFrame(compact.Shape=="Circle",compact.Opacity);Grid.SetRow(hudStatus,compact.StatusAbove&&compact.Status?0:1);hudStatus.Visibility=compact.Status?Visibility.Visible:Visibility.Collapsed;
+            if(ToastCanStart(engine.WpfToastSeconds>0,dialogs.Count>0,setupWindow!=null,engine.WpfNeedsOnboarding,engine.WpfUpdateUiBusy,hud.IsVisible))
+                engine.WpfStartToast();
+            bool toastActive=DateTime.UtcNow<engine.WpfToastUntilUtc;
+            bool hudStatusVisible=compact.Status||toastActive;
+            hud.Width=compact.HudWidth;hud.Height=compact.HudHeight+(hudStatusVisible?60:0);
+            hudLayout.RowDefinitions[0].Height=new GridLength(compact.StatusAbove&&hudStatusVisible?60:compact.HudHeight);
+            hudLayout.RowDefinitions[1].Height=new GridLength(compact.StatusAbove&&hudStatusVisible?compact.HudHeight:hudStatusVisible?60:0);
+            Grid.SetRow(hudMap,compact.StatusAbove&&hudStatusVisible?1:0);Grid.SetRow(hudFrame,Grid.GetRow(hudMap));SyncHudFrame(compact.Shape=="Circle",compact.Opacity);Grid.SetRow(hudStatus,compact.StatusAbove&&hudStatusVisible?0:1);
 StyleFollow();
             if(zoomResetButton!=null)zoomResetButton.Content=state.Zoom.ToString("0.0",CultureInfo.CurrentCulture)+"×";
             targetCard.Visibility=state.Target==null?Visibility.Collapsed:Visibility.Visible;
@@ -2340,6 +2352,9 @@ StyleFollow();
                 lastRouteTextRefresh=refreshClock.ElapsedMilliseconds;
                 hudRoute.Text=compact.TrackingPaused?compact.TrackingStatus:state.Target==null?"": "→ "+state.Target.DisplayName+" · "+state.RouteSummary;
             }
+            if(toastActive)hudStatus.Visibility=Visibility.Visible;
+            else hudStatus.Visibility=compact.Status?Visibility.Visible:Visibility.Collapsed;
+            SyncHudToast(toastActive);
             SyncHudTravel(state,compact);
             if(fullView)SyncTacticalChrome(state,compact);
             string identity=(state.Bunker==null?"world":state.Bunker.BunkerId)+"|"+(state.Store==null?"":System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(state.Store).ToString())+"|"+state.Grid+state.Zones+state.Waypoints+state.History+state.Labels+Localization.Current+"|"+state.Saved.Length+"|"+state.Saved.Count(m=>m.IsDeathMarker)+"|"+state.MapKey+"|"+state.Bindings.Key(AppControlAction.Search);
@@ -3623,22 +3638,41 @@ StyleFollow();
             var panes=new Grid { Margin=new Thickness(side,8,side,22) };panes.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(300) });panes.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(20) });panes.ColumnDefinitions.Add(new ColumnDefinition());
             dialog.Scroll.Content=panes;dialog.Scroll.VerticalScrollBarVisibility=ScrollBarVisibility.Disabled;dialog.Scroll.Padding=new Thickness(0);
             var left=new DockPanel();var list=new ListBox { Tag="marker-list",BorderThickness=new Thickness(0),Background=Brushes.Transparent };System.Windows.Automation.AutomationProperties.SetName(list,S("MarkerList"));ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
-            foreach(var marker in engine.WpfSavedMarkers())list.Items.Add(new ListBoxItem { Content=WpfMarkerIcons.Caption(marker.Icon,marker.DisplayName),Tag=marker,ToolTip=marker.DisplayName,Padding=new Thickness(10,8,10,8) });
-            var listHead=new DockPanel { Margin=new Thickness(0,0,0,8) };var total=WpfKit.Badge(list.Items.Count.ToString(CultureInfo.InvariantCulture));DockPanel.SetDock(total,Dock.Right);listHead.Children.Add(total);listHead.Children.Add(WpfKit.Label(S("MarkerList")));
+            var listHead=new DockPanel { Margin=new Thickness(0,0,0,8) };var total=WpfKit.Badge("0");DockPanel.SetDock(total,Dock.Right);listHead.Children.Add(total);listHead.Children.Add(WpfKit.Label(S("MarkerList")));
             DockPanel.SetDock(listHead,Dock.Top);left.Children.Add(listHead);
             var listFrame=new Border { Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(t.Uppercase?0:Math.Min(12,t.ControlRadius)),Padding=new Thickness(4) };
             // The list stays in the tree even when empty (tests and automation find it by tag); the empty state sits over it.
-            if(list.Items.Count==0) { var stack=new Grid();stack.Children.Add(list);stack.Children.Add(WpfKit.Empty(S("MarkerEmpty"),"map-pin"));listFrame.Child=stack; } else listFrame.Child=list;
+            var stack=new Grid();var empty=WpfKit.Empty(S("MarkerEmpty"),"map-pin");stack.Children.Add(list);stack.Children.Add(empty);listFrame.Child=stack;
             left.Children.Add(listFrame);panes.Children.Add(left);
             var editor=new StackPanel();var heading=WpfKit.Strong(S("MarkerSelectHint"),17);heading.Margin=new Thickness(0,0,0,4);editor.Children.Add(heading);
             var where=WpfKit.Help("",12);where.Margin=new Thickness(0,0,0,14);editor.Children.Add(where);
             var name=WpfKit.Input(null,"marker-edit-name",120);System.Windows.Automation.AutomationProperties.SetName(name,S("WaypointNamePrompt"));editor.Children.Add(WpfKit.Field(S("MarkerNameLabel"),name));
             var icons=WpfMarkerIcons.Picker();editor.Children.Add(WpfKit.Field(S("MarkerIcon"),icons));
-            var rename=WpfKit.Secondary(S("MarkerSave"),()=> { var item=list.SelectedItem as ListBoxItem;if(item==null)return;var marker=(MapZone)item.Tag;if(engine.WpfUpdateMarker(marker,name.Text,WpfMarkerIcons.Selected(icons))) { item.Content=WpfMarkerIcons.Caption(marker.Icon,marker.DisplayName);item.ToolTip=marker.DisplayName;heading.Text=marker.DisplayName;Refresh(); } },"check");rename.Tag="marker-rename";
-            var navigate=WpfKit.Primary(S("MapGpsDestination"),()=> { var item=list.SelectedItem as ListBoxItem;if(item==null)return;NavigateDestination((MapZone)item.Tag);window.Close(); },"navigation");navigate.Tag="marker-navigate";
-            editor.Children.Add(WpfKit.Actions(navigate,rename));
+            Action rebuild=null;
+            Func<ListBoxItem> selected=()=> {
+                var item=list.SelectedItem as ListBoxItem;if(item==null)return null;
+                var marker=(MapZone)item.Tag;
+                if(engine.WpfSavedMarkers().Contains(marker))return item;
+                rebuild();return null;
+            };
+            var rename=WpfKit.Secondary(S("MarkerSave"),()=> { var item=selected();if(item==null)return;var marker=(MapZone)item.Tag;if(engine.WpfUpdateMarker(marker,name.Text,WpfMarkerIcons.Selected(icons))) { item.Content=WpfMarkerIcons.Caption(marker.Icon,marker.DisplayName);item.ToolTip=marker.DisplayName;heading.Text=marker.DisplayName;Refresh(); } },"check");rename.Tag="marker-rename";
+            var navigate=WpfKit.Primary(S("MapGpsDestination"),()=> { var item=selected();if(item==null)return;NavigateDestination((MapZone)item.Tag);window.Close(); },"navigation");navigate.Tag="marker-navigate";
+            var move=WpfKit.Quiet(S("MarkerMoveToServer"),()=> {
+                var item=selected();if(item==null)return;
+                Modal(BuildMoveMarker((MapZone)item.Tag,rebuild));
+            },"arrow-right-left");move.Tag="marker-move";
+            rebuild=()=> {
+                list.SelectedIndex=-1;list.Items.Clear();
+                foreach(var saved in engine.WpfSavedMarkers())list.Items.Add(new ListBoxItem { Content=WpfMarkerIcons.Caption(saved.Icon,saved.DisplayName),Tag=saved,ToolTip=saved.DisplayName,Padding=new Thickness(10,8,10,8) });
+                ((TextBlock)total.Child).Text=list.Items.Count.ToString(CultureInfo.InvariantCulture);
+                empty.Visibility=list.Items.Count==0?Visibility.Visible:Visibility.Collapsed;
+                var store=engine.WpfServerProfileStore;string active=engine.WpfActiveProfileKey;
+                move.Visibility=store!=null&&store.Profiles.Any(p=>p.Key!=null&&p.Key!=active)?Visibility.Visible:Visibility.Collapsed;
+            };
+            rebuild();
+            editor.Children.Add(WpfKit.Actions(navigate,rename,move));
             var card=WpfKit.Card(editor,new Thickness(20,18,20,12));card.VerticalAlignment=VerticalAlignment.Top;Grid.SetColumn(card,2);panes.Children.Add(card);
-            Action enable=()=> { rename.IsEnabled=list.SelectedItem!=null&&!string.IsNullOrWhiteSpace(name.Text);navigate.IsEnabled=list.SelectedItem!=null;name.IsEnabled=icons.IsEnabled=list.SelectedItem!=null; };
+            Action enable=()=> { rename.IsEnabled=list.SelectedItem!=null&&!string.IsNullOrWhiteSpace(name.Text);navigate.IsEnabled=move.IsEnabled=list.SelectedItem!=null;name.IsEnabled=icons.IsEnabled=list.SelectedItem!=null; };
             list.SelectionChanged+=(s,e)=> {
                 var item=list.SelectedItem as ListBoxItem;var marker=item==null?null:(MapZone)item.Tag;name.Text=marker==null?"":marker.Name;icons.SelectedIndex=Array.IndexOf(WaypointIcons.Ids,WaypointIcons.Normalize(marker==null?null:marker.Icon));
                 heading.Text=marker==null?S("MarkerSelectHint"):marker.DisplayName;where.Text=marker==null||marker.Points==null||marker.Points.Length==0?"":MarkerGrid(marker.Points[0]);enable();
@@ -3685,7 +3719,7 @@ StyleFollow();
             application.Dispatcher.VerifyAccess();if(disposed)return;disposed=true;
             if(autoLaunch!=null)autoLaunch.Dispose();
             if(zoneOpenRead!=null)zoneOpenRead.ContinueWith(task=>Program.LogException("ZoneOpenQueue",task.Exception),System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
-            DisposeRoutePreviews();if(privatePositions!=null)privatePositions.Dispose();if(relayGroups!=null)relayGroups.Dispose();refresh.Stop();if(cameraSettle!=null)cameraSettle.Stop();if(setupWindow!=null)setupWindow.Close();hudMap.ResetPoiStream();tacticalMap.ResetPoiStream();if(crosshair!=null)crosshair.Dispose();if(screenFilter!=null)screenFilter.Dispose();hud.Close();tactical.Close();engine.WpfSave();engine.Dispose();terrain.Dispose();
+            DisposeRoutePreviews();if(privatePositions!=null)privatePositions.Dispose();DisposeServerProfiles();if(relayGroups!=null)relayGroups.Dispose();refresh.Stop();if(cameraSettle!=null)cameraSettle.Stop();if(setupWindow!=null)setupWindow.Close();hudMap.ResetPoiStream();tacticalMap.ResetPoiStream();if(crosshair!=null)crosshair.Dispose();if(screenFilter!=null)screenFilter.Dispose();hud.Close();tactical.Close();engine.WpfSave();engine.Dispose();terrain.Dispose();
         }
     }
 }

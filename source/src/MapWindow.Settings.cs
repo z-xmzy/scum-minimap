@@ -339,6 +339,8 @@ namespace ScumMiniMap {
                         if(key=="PoiClustering") { if(bool.TryParse(val,out b))wpfPoiClustering=b;continue; }
                         if(key=="PoiStyle") { wpfPoiStyle=WpfPoiStyles.Parse(val);continue; }
                         if(key=="PoiGrouping") { wpfPoiGroupAll=string.Equals(val,"All",StringComparison.OrdinalIgnoreCase);continue; }
+                        if(key=="ServerProfileAuto") { if(bool.TryParse(val,out b))serverProfileAuto=b;continue; }
+                        if(key=="ServerProfile") { if(GameSessionLog.IsValidGroupKey(val))lastRealProfileKey=val;continue; }
                         if(key=="AdminToolsEnabled") { if(bool.TryParse(val,out b))adminToolsEnabled=b;continue; }
                         if(key=="AdminPanelDismissed") { adminPanelDismissedForFullMap=false;continue; }
 
@@ -574,6 +576,8 @@ namespace ScumMiniMap {
                 settingsLines.Add("PoiClustering="+wpfPoiClustering+Environment.NewLine);
                 settingsLines.Add("PoiStyle="+WpfPoiStyles.Id(wpfPoiStyle));
                 settingsLines.Add("PoiGrouping="+(wpfPoiGroupAll?"All":"SameType"));
+                settingsLines.Add("ServerProfileAuto="+serverProfileAuto);
+                settingsLines.Add("ServerProfile="+(lastRealProfileKey??""));
                 settingsLines.Add("AdminToolsEnabled="+adminToolsEnabled+Environment.NewLine+"AdminPanelDismissed="+adminPanelDismissedForFullMap+Environment.NewLine);
                 settingsLines.AddRange(new[]{"WpfDefaultsRevision="+wpfDefaultsRevision,"FullMapOpacity="+fullMapOpacity,"RouteHistoryColor="+ColorTranslator.ToHtml(routeHistoryColor),"SettingsShortcutKey="+settingsShortcutKey,"PinShortcutKey="+pinShortcutKey,"SearchShortcutKey="+searchShortcutKey,"SettingsShortcutScanCode="+settingsShortcutScanCode,"PinShortcutScanCode="+pinShortcutScanCode,"SearchShortcutScanCode="+searchShortcutScanCode});
                 settingsLines.AddRange(new[]{"DisabledWpfZones="+string.Join(";",disabledWpfZones)});

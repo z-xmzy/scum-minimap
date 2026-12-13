@@ -2,7 +2,15 @@
 
 ## [2.9.0] - 2026-12-13
 
-全模块 bug 审查后的修复版。A bug-fix release after a review of every module.
+标点和小队按服务器分开，以及全模块 bug 审查后的修复。Markers and squads are now kept per server, plus fixes from a review of every module.
+
+- 自动识别你进的是哪个服务器或哪个单机存档（只读游戏日志 SCUM.log，不碰游戏进程），标点和小队按服分开，换服自动切换。The app recognises which server or single-player save you are in (it only reads SCUM.log and never touches the game) and keeps markers and squads separate per server, switching automatically.
+- 升级后第一次进的服接收原来所有的标点和小队，原文件留有备份。The first server you join after updating gets all your existing markers and squads; the original file is backed up.
+- 大地图右侧图标栏新增「服务器与存档」面板：改名、查看各服标点数、删除、开关自动切换。A new Servers and saves panel on the large map's side rail lets you rename, review, delete and turn automatic switching on or off.
+- 标点右键新增「移到其他服务器…」。Right-click a marker to move it to another server.
+- 升级后会弹一次说明窗，在游戏里不弹，等你打开大地图或切出游戏再显示。A one-time notice explains the change; it waits until the large map is open or the game is in the background.
+
+以下为 bug 修复。Bug fixes:
 
 - 窗口化并最大化运行游戏时，自动死亡标点能正常生成了。Automatic death markers now work when the game runs windowed and maximized.
 - 按住小地图专用快捷键不再被当成连按、功能来回触发。Holding a MiniMap-only hotkey no longer toggles its action back and forth.

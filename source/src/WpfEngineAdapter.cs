@@ -273,6 +273,7 @@ namespace ScumMiniMap {
         // It stays pending until Done, so closing it early shows it again next launch; updates never re-show it.
         bool onboardingPending;
         internal bool WpfNeedsOnboarding { get { return isFirstLaunch || onboardingPending; } }
+        internal bool WpfIsFirstLaunch { get { return isFirstLaunch; } }
         internal bool WpfCompleteOnboarding() { string previous=wpfOnboardingVersion;bool first=isFirstLaunch,pending=onboardingPending;wpfOnboardingVersion=VersionString;isFirstLaunch=false;onboardingPending=false;if(SaveSettings())return true;wpfOnboardingVersion=previous;isFirstLaunch=first;onboardingPending=pending;return false; }
         internal void WpfPreviewPosition(string value) { if(!diagnosticMode)throw new InvalidOperationException("Preview requires diagnostic mode.");Accept(value);zoom=targetZoom=4f;autoZoom=false; }
         internal void WpfTactical(bool active) { fullMapActive=active;Native.CancelActiveCopy();inputGeneration++;fallbackKeysArmed=false; }
@@ -321,13 +322,10 @@ namespace ScumMiniMap {
             if(searchTarget==marker)WpfClear();SettingsChanged();return true;
         }
         internal ZoneEditor WpfZoneEditor() {
-            if(zonesLoadFailed)throw new InvalidOperationException(Localization.Get("NoteZonesLoadFail"));
-            var waypoints=zones.Where(IsCustomWaypointZone).ToList();
-            return new ZoneEditor(map,zones.Where(z=>!IsCustomWaypointZone(z)).ToList(),zonesPath,value=> {
-                zones=value.Concat(waypoints).ToList();
-                try { if(File.Exists(zonesPath))lastZonesFileWriteTimeUtc=File.GetLastWriteTimeUtc(zonesPath); }catch(IOException) { }
-                SettingsChanged();
-            },waypoints) { WpfMode=true };
+            if(zonesLoadFailed||ProfileStorageBlocked)throw new InvalidOperationException(Localization.Get("NoteZonesLoadFail"));
+            return new ZoneEditor(map,zones.Where(z=>!MapSidecarStore.IsWaypoint(z)).ToList(),zonesPath,ProfileZonesSaved) {
+                WpfMode=true,WaypointsPath=customWaypointsPath,SaveSwitchedWaypoints=SaveSwitchedProfileZones
+            };
         }
         internal bool WpfWaypoint(string name,PointF? point) {
             return WpfWaypointWithIcon(name,point,"pin");

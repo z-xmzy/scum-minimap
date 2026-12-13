@@ -643,6 +643,54 @@ SidebarZoneEditor|Alueiden luontiopas…
 SmartLabelLod|Piilota tarkat nimikkeet loitonnettaessa
 StatusSummary|Automaattiset pyynnöt: {0} | Vastaukset: {1}
 TrayCheckUpdates|Tarkista päivitykset…
+ServerProfiles|Servers & saves
+ServerProfilesHelp|Markers and your squad are kept separately for each server and single-player save. The minimap reads the SCUM log to see where you are.
+ServerProfilesTooltip|Markers: {0}
+ServerProfileAuto|Switch markers and squad by server automatically
+ServerProfileStatusWatching|Waiting to see which server you join…
+ServerProfileStatusDetected|In game: {0}
+ServerProfileStatusNoLog|SCUM log not found. Start SCUM once and join a server.
+ServerProfileViewing|You are viewing another server's markers. It switches back when you join a server.
+ServerProfileList|Servers and saves
+ServerProfileCurrent|current
+ServerProfileMarkers|{0} markers
+ServerProfileSquad|Squad {0}
+ServerProfileLastSeen|Last joined {0}
+ServerProfileRename|Rename
+ServerProfileRenameHelp|Leave empty to show the server address.
+ServerProfileView|View
+ServerProfileDelete|Delete
+ServerProfileDeleteConfirm|Delete '{0}' and its {1} markers? A backup folder is kept.
+ServerProfileEmpty|No server yet. Join a server and it appears here.
+ServerProfileNameLabel|Name
+ServerProfileLegacy|Not grouped yet
+ServerProfileSinglePlayer|Single-player save {0}
+ServerSwitched|Switched to {0}: {1} markers
+ServerSwitchedSquad|Switched to {0}: {1} markers, squad {2}
+ServerProfileMigrationFailed|Could not move existing markers: {0}
+MarkerMoved|Moved {0} markers to {1}
+MarkerMoveToServer|Move to another server…
+MarkerMoveTitle|Move marker
+MarkerMoveHere|Move here
+MarkerMoveNoTarget|No other server yet.
+ServerNoticeTitle|Markers and squads are now kept per server
+ServerNoticeAuto|MiniMap now recognises the server or single-player save you join. Each server and each save has its own markers and squad, and it switches automatically when you join.
+ServerNoticeMarkers|Your {0} existing markers (death markers included) will all move to the first server you join. A backup of the original file is kept.
+ServerNoticeSquad|Your current squad “{0}” will also belong to the first server you join. Its invite code, leader and members stay the same; nothing changes for your squad mates.
+ServerNoticeSingle|If you play single-player first, your old markers and squad wait until you join a server for the first time.
+ServerNoticeZones|Drawn zones are shared by all servers and are not affected.
+ServerNoticeMove|If they end up on the wrong server, use “Move to another server…” in My markers. All servers and saves are listed under “Servers & saves” in the map's right-hand toolbar.
+ServerNoticeOk|Got it
+ServerNoticeOpen|Open servers
+ServerMigratedNote|{0} old markers moved to this server
+ServerMigratedNoteSquad|{0} old markers and squad moved to this server
+ServerMigratedNoteSquadOnly|Old squad moved to this server
+ServerNoticeMarkersDone|Your {0} markers from the previous version (death markers included) have moved to {1}. A backup of the original file is kept.
+ServerNoticeSquadDone|Your squad “{0}” now belongs to {1}. Its invite code, leader and members stay the same; nothing changed for your squad mates.
+ServerLegacyWaitingNote|Single-player starts empty; old markers and squad go to your first server
+ServerLegacyWaitingShort|Old markers and squad go to your first server
+ServerProfileMarkersDeath|{0} markers · {1} death
+ServerProfileStatusDetectedCurrent|Detected automatically and in use
 UpdateNow|Päivitä nyt
 UpdateRemindLater|Muistuta ensi kerralla
 UpdateSkipVersion|Ohita tämä versio

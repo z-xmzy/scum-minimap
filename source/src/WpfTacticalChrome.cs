@@ -464,13 +464,14 @@ namespace ScumMiniMap {
             var routesRail=railButton("route","tooltip:RouteList");routesRail.Click+=(s,e)=>ShowRoutes();
             // Straight to the map-marker cards (top of Settings > Appearance).
             var poiRail=railButton("map-pin","tooltip:MapMarkers");poiRail.Click+=(s,e)=> { settingsFocusSection="MapMarkers";try { ShowSettings(2); } finally { settingsFocusSection=null; } };
+            serverRail=railButton("server","tooltip:ServerProfiles");serverRail.Click+=(s,e)=>Modal(BuildServerProfiles());
             var help=railButton("circle-help","tooltip:OpenStartupGuide");help.Click+=(s,e)=>ShowOnboarding();
             deathRemovalButton=railButton("skull","tooltip:ClearDeathMarkers");ToolTipService.SetShowOnDisabled(deathRemovalButton,true);deathRemovalButton.Click+=(s,e)=> { engine.ClearDeathMarkers();Refresh(); };
             var settings=railButton("settings","tooltip:Settings");settings.Click+=(s,e)=>ShowSettings();
             var railDivider=new Border { Height=1,Width=26,Margin=new Thickness(0,6,0,6),Background=WpfFieldTheme.Line };
             var railTop=new StackPanel();
             if(!floating) { var logo=WpfFieldTheme.Brand() as Panel;var mark=logo==null||logo.Children.Count==0?null:logo.Children[0] as FrameworkElement;if(mark!=null) { logo.Children.Remove(mark);mark.Margin=new Thickness(7,6,7,12);mark.HorizontalAlignment=HorizontalAlignment.Center;railTop.Children.Add(mark); } }
-            foreach(var item in new UIElement[]{closeOverlay,sidebarToggle,railDivider,sidebarPageButtons["map"],sidebarPageButtons["squad"],sidebarPageButtons["crosshair"],sidebarPageButtons["screen-filter"],markersRail,routesRail,poiRail})railTop.Children.Add(item);
+            foreach(var item in new UIElement[]{closeOverlay,sidebarToggle,railDivider,sidebarPageButtons["map"],sidebarPageButtons["squad"],sidebarPageButtons["crosshair"],sidebarPageButtons["screen-filter"],markersRail,routesRail,poiRail,serverRail})railTop.Children.Add(item);
             var railBottom=new StackPanel();foreach(var item in new UIElement[]{help,deathRemovalButton,settings})railBottom.Children.Add(item);
             var rail=new DockPanel { LastChildFill=false };DockPanel.SetDock(railTop,Dock.Top);DockPanel.SetDock(railBottom,Dock.Bottom);rail.Children.Add(railTop);rail.Children.Add(railBottom);
             ChamferBorder railSurface=null;Border railFrame;
@@ -821,8 +822,8 @@ namespace ScumMiniMap {
                 if(squadLeaving||store.Current!=current)return;
                 if(WpfKit.Ask(tactical,S(current.IsOwner?"SquadDisbandConfirm":"SquadLeaveConfirm"),S("SquadLeave"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
                 if(squadLeaving||store.Current!=current)return;
-                squadLeaving=true;squadPage.IsEnabled=false;
-                try { await System.Threading.Tasks.Task.Run(()=>store.LeaveSquad());squadNoticeId=null;squadNotice=null; }
+                squadLeaving=true;squadRequestedKey=null;squadPage.IsEnabled=false;
+                try { await System.Threading.Tasks.Task.Run(()=>store.LeaveSquad(current));squadNoticeId=null;squadNotice=null; }
                 catch(Exception error) { SetSquadNotice(current,GroupFailure(error)); }
                 finally { squadLeaving=false;if(!disposed) { filterIdentity=null;lastRefresh=-1000;Refresh(); } }
             },"log-out");leave.Tag="sidebar-squad-leave";leave.Foreground=WpfFieldTheme.Warn;
@@ -1191,12 +1192,19 @@ namespace ScumMiniMap {
             travel.Visibility=Visibility.Collapsed;hudTravel=travel;
             hudRoute=new WpfSatnavTicker();hudRoute.Height=18;
             var lines=new StackPanel { VerticalAlignment=VerticalAlignment.Center };var locationRow=new DockPanel();
+            hudLocationRow=locationRow;
+            hudToast=new TextBlock {
+                FontFamily=hudLocation.FontFamily,FontSize=13,FontWeight=hudLocation.FontWeight,Foreground=WpfFieldTheme.Ink,
+                TextWrapping=TextWrapping.Wrap,TextTrimming=TextTrimming.CharacterEllipsis,LineHeight=17,
+                LineStackingStrategy=LineStackingStrategy.BlockLineHeight,MaxHeight=34,Visibility=Visibility.Collapsed,Tag="hud-toast"
+            };
+            hudToastWidth=0;
             Border sectorBadge;
             if(tactical)sectorBadge=new Border { Background=WpfFieldTheme.Accent,MinWidth=46,Padding=new Thickness(6,0,6,0),Margin=new Thickness(0,0,10,0),Child=hudSector };
             else if(glass)sectorBadge=new Border { Background=WpfFieldTheme.AccentFill,CornerRadius=new CornerRadius(8),Padding=new Thickness(7,1,7,2),Margin=new Thickness(0,0,8,0),Child=hudSector,VerticalAlignment=VerticalAlignment.Center };
             else sectorBadge=new Border { Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(4),Padding=new Thickness(5,0,5,1),Margin=new Thickness(0,0,8,0),Child=hudSector,VerticalAlignment=VerticalAlignment.Center };
             if(!tactical) { DockPanel.SetDock(sectorBadge,Dock.Left);locationRow.Children.Add(sectorBadge); }
-            locationRow.Children.Add(hudLocation);lines.Children.Add(locationRow);lines.Children.Add(travel);lines.Children.Add(hudRoute);
+            locationRow.Children.Add(hudLocation);lines.Children.Add(locationRow);lines.Children.Add(travel);lines.Children.Add(hudRoute);lines.Children.Add(hudToast);
             UIElement content=lines;
             if(tactical) { var row=new DockPanel();DockPanel.SetDock(sectorBadge,Dock.Left);row.Children.Add(sectorBadge);lines.Margin=new Thickness(0,0,6,0);row.Children.Add(lines);content=row; }
             var surface=WpfFieldTheme.Surface(content,tactical?new Thickness(5):glass?new Thickness(11,5,12,5):new Thickness(10,5,10,5),true);
@@ -1204,7 +1212,11 @@ namespace ScumMiniMap {
             return new Border { Child=surface,Margin=new Thickness(0,6,0,0) };
         }
         void SyncHudTravel(WpfMapState state,WpfMapState compact) {
-            if(hudTravel==null)return;var t=Theme;
+            if(hudTravel==null)return;
+            if(hudToast.Visibility==Visibility.Visible) {
+                hudTravel.Visibility=hudRoute.Visibility=Visibility.Collapsed;return;
+            }
+            var t=Theme;
             bool travel=state.Target!=null&&compact.TravelMeters>=0&&!compact.TrackingPaused;
             hudTravel.Visibility=travel?Visibility.Visible:Visibility.Collapsed;
             hudRoute.Visibility=travel||string.IsNullOrEmpty(hudRoute.Text)?Visibility.Collapsed:Visibility.Visible;

@@ -557,6 +557,14 @@ namespace ScumMiniMap {
             MapId=id;
             Directory.CreateDirectory(Folder);
         }
+        MapSidecarPaths(MapSidecarPaths source,string waypointsPath) {
+            DataFolder=source.DataFolder;Folder=source.Folder;ZonesPath=source.ZonesPath;
+            WaypointsPath=waypointsPath;ImagePath=source.ImagePath;MapId=source.MapId;
+        }
+        internal MapSidecarPaths WithWaypoints(string waypointsPath) {
+            Directory.CreateDirectory(Path.GetDirectoryName(waypointsPath));
+            return new MapSidecarPaths(this,waypointsPath);
+        }
         internal static MapSidecarPaths ForMap(string dataFolder,string customMapPath) {
             string id="default";
             if(!string.IsNullOrWhiteSpace(customMapPath) && File.Exists(customMapPath)) {
@@ -652,6 +660,8 @@ namespace ScumMiniMap {
             internal void Pointer(string kind,MouseEventArgs args) { switch(kind) { case "down":OnMouseDown(args);break;case "move":OnMouseMove(args);break;case "up":OnMouseUp(args);break;case "click":OnMouseClick(args);break;case "double":OnMouseDoubleClick(args);break;case "wheel":OnMouseWheel(args);break; } }
         }
         internal bool WpfMode;
+        internal string WaypointsPath;
+        internal Func<string,List<MapZone>,bool> SaveSwitchedWaypoints;
         internal IWin32Window WpfOwner;
         IWin32Window DialogOwner { get { return WpfOwner??this; } }
         internal Control WpfSource { get { return source; } }
@@ -1064,9 +1074,17 @@ namespace ScumMiniMap {
                 if(busy)return;
                 if(draft.Count>0 || manualDraft.Count>0) { ThemedMessage.Show(DialogOwner,Localization.Get("ZeDraftWarning"));return; }
                 try {
-                    string waypointPath=Path.Combine(Path.GetDirectoryName(path),"customwaypoints.tsv");
-                    MapSidecarStore.SaveFiles(path,waypointPath,zones.Concat(preservedWaypoints).ToList());
-                    saved(zones.Select(z=>z.Clone()).ToList());DialogResult=DialogResult.OK;Close();
+                    string waypointPath=string.IsNullOrEmpty(WaypointsPath)?Path.Combine(Path.GetDirectoryName(path),"customwaypoints.tsv"):WaypointsPath;
+                    var polygons=zones.Where(z=>!MapSidecarStore.IsWaypoint(z)).ToList();
+                    if(SaveSwitchedWaypoints!=null) {
+                        if(!SaveSwitchedWaypoints(waypointPath,polygons))
+                            throw new InvalidDataException(Localization.Get("NoteZonesLoadFail"));
+                    } else {
+                        if(polygons.Count+ServerProfileStore.LoadWaypoints(waypointPath).Count>ZoneStore.MaxZones)
+                            throw new InvalidDataException("Too many map annotations to save.");
+                        ZoneStore.Save(path,polygons);
+                    }
+                    saved(polygons.Select(z=>z.Clone()).ToList());DialogResult=DialogResult.OK;Close();
                 }
                 catch(InvalidDataException ex) { ThemedMessage.Show(DialogOwner,Localization.T("ZeSaveZonesError",ex.Message)); }
                 catch(IOException ex) { ThemedMessage.Show(DialogOwner,Localization.T("ZeSaveZonesError",ex.Message)); }catch(UnauthorizedAccessException ex) { ThemedMessage.Show(DialogOwner,ex.Message); }

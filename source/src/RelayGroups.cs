@@ -61,7 +61,8 @@ namespace ScumMiniMap {
         readonly object gate=new object(),operations=new object();readonly string file,address,certificate,hideFile,commandFile,kickedFile,tempKickFile,colorFile,namesFile;readonly int port;
         readonly Random retryRandom=new Random();readonly Action<string,byte[]> persist;readonly Timer maintenance;
         int nameRevision,savedNameRevision;bool nameSaveWorker;DateTime nextNameSave;volatile string persistenceError;
-        bool hidePosition,commandWorker;string lastCommand,lastCommandGroup;DateTime nextCommandAttempt;
+        bool hidePosition,commandWorker;DateTime nextCommandAttempt;
+        Dictionary<string,string> lastCommands=new Dictionary<string,string>(StringComparer.Ordinal);
         int namesRevision,savedNamesRevision;
         ulong commandRevision=(ulong)DateTime.UtcNow.Ticks;
         internal string PersistenceError { get { return persistenceError; } }
@@ -87,16 +88,32 @@ namespace ScumMiniMap {
             var info=new FileInfo(path);if(!info.Exists||info.Length!=length)return "";
             return Encoding.ASCII.GetString(File.ReadAllBytes(path));
         }
-        // Checkpoint of the last applied captain command: "<squad id> <command id>". A bare command id
-        // (2.8.2/2.8.3) belongs to whichever squad was active when it was written.
+        // Only scoped checkpoints can safely identify their squad.
         void ReadCommandCheckpoint() {
-            lastCommand="";lastCommandGroup=null;
             try {
-                var info=new FileInfo(commandFile);if(!info.Exists||info.Length>256)return;
-                string text=Encoding.ASCII.GetString(File.ReadAllBytes(commandFile));
-                if(text.Length==64&&ValidCommandId(text)) { lastCommand=text;return; }
-                if(text.Length==97&&text[32]==' '&&Hex(text.Substring(0,32),32)&&ValidCommandId(text.Substring(33))) { lastCommandGroup=text.Substring(0,32).ToLowerInvariant();lastCommand=text.Substring(33); }
+                if(!File.Exists(commandFile))return;
+                using(var reader=new BinaryReader(File.OpenRead(commandFile))) {
+                    if(reader.BaseStream.Length>4096)return;
+                    string text=Encoding.ASCII.GetString(reader.ReadBytes(4096));
+                    // 2.8.2/2.8.3 wrote a bare id for whichever squad was active.
+                    if(text.Length==64&&ValidCommandId(text)) { var active=groups.FirstOrDefault(g=>g.AutoConnect||g.Pending!="");if(active!=null)lastCommands[active.Id]=text;return; }
+                    foreach(string line in text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)) {
+                        if(line.Length!=97||line[32]!=' '||!ValidCommandId(line.Substring(33)))continue;
+                        string id=line.Substring(0,32).ToLowerInvariant();
+                        if(Hex(id,32)&&groups.Any(g=>g.Id==id))lastCommands[id]=line.Substring(33);
+                    }
+                }
             }catch(IOException) { }catch(UnauthorizedAccessException) { }
+        }
+        // Writers hold operations. Keep disk I/O outside gate.
+        void SetCommandCheckpoint(RelayMembership group,string command) {
+            var next=new Dictionary<string,string>(lastCommands,StringComparer.Ordinal);
+            if(command==null) { if(!next.Remove(group.Id))return; }
+            else next[group.Id]=command;
+            string text=string.Join("\n",next.Select(pair=>pair.Key+" "+pair.Value));
+            try { persist(commandFile,Encoding.ASCII.GetBytes(text)); }
+            catch(Exception error) { if(command!=null)throw;persistenceError=error.Message; }
+            lock(gate)lastCommands=next;
         }
         void LoadKnownNames(RelayMembership group) {
             try {
@@ -160,7 +177,7 @@ namespace ScumMiniMap {
             this.persist=persist??WriteProtectedFile;
             file=Path.Combine(directory,"private-groups.dat");this.address=address??DirectPositions.RelayAddress;this.port=port==0?DirectPositions.RelayPort:port;this.certificate=certificate??DirectPositions.RelayCertificate;
             hideFile=Path.Combine(directory,"private-squad-hide.dat");commandFile=Path.Combine(directory,"private-squad-command.dat");kickedFile=Path.Combine(directory,"private-squad-kicked.dat");tempKickFile=Path.Combine(directory,"private-squad-tempkick.dat");
-            hidePosition=ReadSetting(hideFile,1)=="1";ReadCommandCheckpoint();
+            hidePosition=ReadSetting(hideFile,1)=="1";
             namesFile=Path.Combine(directory,"private-squad-names.dat");
             colorFile=Path.Combine(directory,"private-member-color.dat");
             if(File.Exists(colorFile)) {
@@ -195,8 +212,9 @@ namespace ScumMiniMap {
                 foreach(var group in extra)group.AutoConnect=false;
                 try { Save(); }catch(RelayStorageException error) { persistenceError=error.Message; }
             }
+            ReadCommandCheckpoint();
             var current=Current;
-            if(current!=null) { if(lastCommandGroup==null)lastCommandGroup=current.Id;LoadKnownNames(current); }
+            if(current!=null)LoadKnownNames(current);
             if(current!=null&&current.AutoConnect&&current.Pending=="")OpenSession(current);
             maintenance=new Timer(Maintain,null,500,500);
         }
@@ -257,20 +275,29 @@ namespace ScumMiniMap {
                 catch(RelayStorageException error) { persistenceError=error.Message; }
             }
         }
-        // Forget removes the invite. Keep only the kicked client's identity for a subsequent join of this squad.
+        // Keep the obeyed kick with the identity so a quick rejoin cannot replay it.
         string IdentityFile(RelayMembership group) { return Path.Combine(Path.GetDirectoryName(file),"private-squad-identity-"+group.Id+".dat"); }
-        void RememberIdentity(RelayMembership group) {
-            try { persist(IdentityFile(group),Protect(Encoding.ASCII.GetBytes(group.MemberToken),true)); }
+        void RememberIdentity(RelayMembership group,string kick) {
+            try { persist(IdentityFile(group),Protect(Encoding.ASCII.GetBytes(group.MemberToken+"\n"+kick),true)); }
             catch(Exception error) { throw new RelayStorageException(error); }
         }
-        void RestoreIdentity(RelayMembership group) {
+        string RestoreIdentity(RelayMembership group) {
             try {
-                string path=IdentityFile(group);if(!File.Exists(path))return;
+                string path=IdentityFile(group);if(!File.Exists(path))return null;
                 if(new FileInfo(path).Length>4096)throw new InvalidDataException();
-                string id=Encoding.ASCII.GetString(Protect(File.ReadAllBytes(path),false));if(!Hex(id,64))throw new InvalidDataException();group.MemberToken=id;
+                string[] fields=Encoding.ASCII.GetString(Protect(File.ReadAllBytes(path),false)).Split('\n');
+                if(fields.Length>2||!Hex(fields[0],64)||fields.Length==2&&!ValidCommandId(fields[1]))throw new InvalidDataException();
+                group.MemberToken=fields[0];return fields.Length==2?fields[1]:null;
             }catch(Exception error) { throw new RelayStorageException(error); }
         }
         internal RelayMembership[] Groups { get { lock(gate)return groups.ToArray(); } }
+        // Background only. Serialize the pending check and both local membership changes.
+        internal bool RunProfileOperation(Func<bool> action) {
+            lock(operations) {
+                lock(gate)if(disposed)return false;
+                return action();
+            }
+        }
         internal sealed class View {
             internal readonly RelayMembership Member;internal readonly string Id,Name,Pending,Label,Code;internal readonly bool IsOwner;internal readonly DirectPositions Session;
             internal View(RelayMembership group) { Member=group;Id=group.Id;Name=group.Name;Pending=group.Pending;Label=group.Label;Code=group.Code;IsOwner=group.IsOwner;Session=group.Session; }
@@ -288,11 +315,22 @@ namespace ScumMiniMap {
                     groups.Remove(group);group.AutoConnect=false;
                     if(group.Session!=null)group.Session.Dispose();group.Session=null;
                 }
+                SetCommandCheckpoint(group,null);
                 CloseMemberManagement(group);
             }
         }
+        // Squads remembered for another server profile survive Create/Join housekeeping.
+        internal volatile Func<string,DateTime?> BoundSquadLastUsed;
         void ForgetInactive(RelayMembership keep) {
-            foreach(var old in Groups)if(old!=keep&&!old.AutoConnect&&old.Pending=="")Forget(old);
+            var bound=BoundSquadLastUsed;
+            var inactive=Groups.Where(g=>g!=keep&&!g.AutoConnect&&g.Pending=="")
+                .Select(g=>new { Group=g,LastUsed=bound==null?(DateTime?)null:bound(g.Id) }).ToArray();
+            foreach(var old in inactive)if(!old.LastUsed.HasValue)Forget(old.Group);
+            if(Groups.Length<16)return;
+            foreach(var old in inactive.Where(g=>g.LastUsed.HasValue).OrderBy(g=>g.LastUsed)) {
+                Forget(old.Group);
+                if(Groups.Length<16)break;
+            }
         }
         internal RelayMembership Create(string name="") {
             lock(operations) {
@@ -314,16 +352,21 @@ namespace ScumMiniMap {
                     group=groups.FirstOrDefault(g=>g.Id==parsed.Id);
                     if(group!=null&&group.Pending!=""&&group.Key!=parsed.Key)throw new InvalidOperationException();
                 }
-                if(group==null)RestoreIdentity(parsed);
-                ForgetInactive(group);
+                string priorKick=null;
+                if(group==null) { priorKick=RestoreIdentity(parsed);ForgetInactive(null); }
                 bool added=group==null;string previousKey;bool previousAuto;
                 lock(gate) {
                     if(added) { if(groups.Count>=16)throw new RelayGroupLimitException();groups.Add(parsed);group=parsed; }
                     previousKey=group.Key;previousAuto=group.AutoConnect;group.Key=parsed.Key;group.AutoConnect=true;group.RetryCount=0;group.QuickRetries=3;
                 }
                 try { Save(); }catch { lock(gate) { group.Key=previousKey;group.AutoConnect=previousAuto;if(added)groups.Remove(group); }throw; }
+                if(priorKick!=null) {
+                    try { SetCommandCheckpoint(group,priorKick); }
+                    catch(Exception error) { lock(gate)lastCommands[group.Id]=priorKick;persistenceError=error.Message; }
+                }
                 if(previousKey!=group.Key)CloseMemberManagement(group);
-                if(group.Pending!="")Complete(group);else lock(gate)OpenSession(group);
+                if(group.Pending!="")Complete(group);
+                else lock(gate) { if(!disposed&&groups.Contains(group))OpenSession(group); }
                 return group;
             }
         }
@@ -335,7 +378,7 @@ namespace ScumMiniMap {
                     previous=group.AutoConnect;group.AutoConnect=true;group.RetryCount=0;group.QuickRetries=3;
                 }
                 try { Save(); }catch { lock(gate)group.AutoConnect=previous;throw; }if(group.Pending!="") { Complete(group);return; }
-                lock(gate)OpenSession(group);
+                lock(gate) { if(disposed||!groups.Contains(group))return;OpenSession(group); }
             }
         }
         void OpenSession(RelayMembership group) {
@@ -352,21 +395,22 @@ namespace ScumMiniMap {
                 CloseMemberManagement(group);
             }
         }
-        internal void LeaveSquad() {
-            RelayMembership notice=null;
+        internal void LeaveSquad() { LeaveSquad(Current); }
+        internal void LeaveSquad(RelayMembership target) {
+            bool notice=false;
             lock(gate) {
-                var group=Current;
-                if(!disposed&&group!=null&&group.IsOwner&&group.Pending==""&&group.Session!=null&&group.Session.Ready&&!group.Commands.ContainsKey(DisbandKey)) {
-                    group.Commands[DisbandKey]=EncodeSquadDisband(NextRevision(),group.Id);group.Session.UpdateMarkers(MarkersFor(group.Session,group.MapMarkers));notice=group;
+                if(disposed||target==null||!groups.Contains(target))return;
+                if(target.IsOwner&&target.Pending==""&&target.Session!=null&&target.Session.Ready&&!target.Commands.ContainsKey(DisbandKey)) {
+                    target.Commands[DisbandKey]=EncodeSquadDisband(NextRevision(),target.Id);target.Session.UpdateMarkers(MarkersFor(target.Session,target.MapMarkers));notice=true;
                 }
             }
             // Members leave on their own when they see the notice; give it a publication cycle or two
             // (one per second) to reach them before the relay drops everyone.
-            if(notice!=null)Thread.Sleep(2500);
+            if(notice)Thread.Sleep(2500);
             lock(operations) {
-                var group=Current;if(group==null)return;
-                if(group.IsOwner) { if(group.Pending=="CREATE"||group.Pending=="ROTATE")Complete(group);Delete(group); }
-                else { string name=DisplayName;Forget(group);AnnounceLeft(group,name); }
+                lock(gate)if(disposed||!groups.Contains(target))return;
+                if(target.IsOwner) { if(target.Pending=="CREATE"||target.Pending=="ROTATE")Complete(target,false);Delete(target); }
+                else { string name=DisplayName;Forget(target);AnnounceLeft(target,name); }
             }
         }
         int maintaining;
@@ -726,7 +770,7 @@ namespace ScumMiniMap {
             try {
                 string target=group.MemberToken.Substring(0,24).ToLowerInvariant(),squad=group.Id.Substring(0,24),start,best,name=null,color=null,kick=null;bool disbanded=false;
                 // Command revisions come from the captain's clock, so a checkpoint only applies to its own squad.
-                lock(gate)start=best=lastCommandGroup==group.Id?lastCommand:"";
+                lock(gate) { if(!lastCommands.TryGetValue(group.Id,out start))start="";best=start; }
                 foreach(var marker in session.SnapshotMarkers()) {
                     string prefix,value,seed,verb;
                     if(marker.OwnerId!=captainId||!TryParseSquadCommand(marker,out prefix,out value,out seed,out verb))continue;
@@ -742,12 +786,11 @@ namespace ScumMiniMap {
                     lock(gate)if(disposed||Current!=group||group.Session!=session||group.IsOwner||!group.Roster.Any(m=>m.IsOwner&&m.PeerId==captainId))return;
                     if(disbanded) { LeaveDisbanded(group,session);return; }
                     if(kicked) {
-                        string label=group.Label;RememberIdentity(group);
-                        try { persist(commandFile,Encoding.ASCII.GetBytes(group.Id+" "+kick));lock(gate) { lastCommand=kick;lastCommandGroup=group.Id; } }catch { }
-                        LeaveSquad();KickedFrom=label;DisbandedFrom=null;return;
+                        string label=group.Label;RememberIdentity(group,kick);
+                        LeaveSquad(group);KickedFrom=label;DisbandedFrom=null;return;
                     }
                     SetProfile(name,color);
-                    persist(commandFile,Encoding.ASCII.GetBytes(group.Id+" "+best));lock(gate) { lastCommand=best;lastCommandGroup=group.Id; }
+                    SetCommandCheckpoint(group,best);
                 }
             }catch(Exception error) { lock(gate) { persistenceError=error.Message;nextCommandAttempt=DateTime.UtcNow.AddSeconds(2); } }
             finally { lock(gate)commandWorker=false; }
@@ -778,16 +821,23 @@ namespace ScumMiniMap {
                 if(group.Session!=null)group.Session.Dispose();group.Session=null;group.Pending="DELETE";
             }Save();Complete(group); }
         }
-        void Complete(RelayMembership group) {
+        void Complete(RelayMembership group,bool reconnect=true) {
             // A retry must durably journal its key and owner capability as well,
             // even if an earlier local save failed before any network request.
             lock(gate) { if(disposed||!groups.Contains(group)||!group.IsOwner||group.Pending=="")throw new InvalidOperationException(); }Save();
             string action=group.Pending;
             Manage(action,group.Id,DirectPositions.RelayRoom(Convert.FromBase64String(group.Key)),group.Owner);
-            if(action=="DELETE") { int index;lock(gate) { index=groups.IndexOf(group);groups.Remove(group); }try { Save(); }catch { lock(gate)if(index>=0)groups.Insert(index,group);throw; }return; }
-            lock(gate) { if(disposed)return;group.Pending=""; }
+            if(action=="DELETE") {
+                int index;lock(gate) { index=groups.IndexOf(group);groups.Remove(group); }
+                try { Save(); }catch { lock(gate)if(index>=0)groups.Insert(index,group);throw; }
+                SetCommandCheckpoint(group,null);return;
+            }
+            lock(gate) { if(disposed||!groups.Contains(group))return;group.Pending=""; }
             try { Save(); }catch { lock(gate)group.Pending=action;throw; }
-            Connect(group);
+            if(reconnect) {
+                lock(gate)if(disposed||!groups.Contains(group))return;
+                Connect(group);
+            }
         }
         void Manage(string action,string id,string room,string owner) {
             using(var client=new System.Net.Sockets.TcpClient()) {
