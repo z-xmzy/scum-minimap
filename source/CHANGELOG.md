@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.9.0] - 2026-12-13
+
+全模块 bug 审查后的修复版。A bug-fix release after a review of every module.
+
+- 窗口化并最大化运行游戏时，自动死亡标点能正常生成了。Automatic death markers now work when the game runs windowed and maximized.
+- 按住小地图专用快捷键不再被当成连按、功能来回触发。Holding a MiniMap-only hotkey no longer toggles its action back and forth.
+- 关闭画面滤镜时如果显示器曲线恢复失败，会保留原始曲线并继续尝试，不再一直偏色到重启；上次异常退出留下的曲线也会正确恢复。If Windows refuses to restore a display's colour ramp when the filter turns off, the original is kept and retried instead of leaving the screen tinted; ramps left by a crashed run are restored too.
+- 自己手动复制的坐标不会再被下一次自动定位还原掉。Coordinates you copy by hand are no longer replaced when automatic capture restores the clipboard.
+- 小地图放在主屏左边或上边的副屏上，重启后位置能保住。A minimap placed on a monitor left of or above the main one stays there after a restart.
+- 设置文件一时读不出来（被杀毒或同步软件占用）会先重试，仍读不出就在覆盖前留一份备份。An unreadable settings file is retried, and backed up before it is overwritten.
+- 关掉「位置历史」后，单独开着的路线学习仍会记录；学习到的路线文件读不出时不再被覆盖，退出时也不丢最后一段。Route learning keeps recording with location history off; its file is never overwritten when it cannot be read, and the last stretch is saved on exit.
+- 路线学习的「旁边一圈」折扣算错的问题修好了，导航不再贴着旧轨迹走。Fixed the discount next to learned routes, so navigation no longer hugs old tracks.
+- 驾车走线会比较附近所有路网，选整趟最快的，不再先用脚下的一小段路越野一大段。Paved-road routing compares every nearby road network and picks the quickest trip.
+- 目的地走不通时寻路不再卡几秒。Routing no longer stalls for seconds when the destination cannot be reached.
+- 路口语音被打断（开聊天、切出游戏）后，回来会再报；高速过发卡弯不再误报逆行；内置语音更新按内容替换。An interrupted junction prompt is spoken again after you return; fast hairpins no longer trigger a wrong-way warning; bundled voice clips update by content.
+- 小队：一条解析不了的队友消息或长时间在线后，不会再永久断开共享。Squad sharing no longer stops for good after one unreadable message or a long session.
+- 增量更新：国内源数据有误会自动改从 GitHub 下载；更新替换中再打开小地图不会删掉备份；回滚失败会保留备份并提示重装。Updates retry a bad mirror range from GitHub, keep their backup while being applied, and keep it with a reinstall notice if a rollback fails.
+- 刷物品购物车读不出来时不会被悄悄清空，要你确认才重置。An unreadable spawn cart is no longer silently replaced; resetting it needs your confirmation.
+- 地堡全部楼层图合成失败后会自动重试；截图导入区域固定用确认时选的图层；大地图资源点悬停卡片在鼠标移出后消失。The all-floors bunker map retries after a failure; screenshot zone import keeps the layer you confirmed; the map's hover card hides when the mouse leaves.
+
 ## [2.8.5] - 2026-12-09
 
 - 资源点标记新增 5 种样式：彩色圆徽（默认）、战术方块、定位针、极简图标，以及原来的经典样式；大地图和小地图一起变。Resource points get five marker styles: colour badges (default), tactical squares, map pins, minimal icons and the classic look, on both maps.

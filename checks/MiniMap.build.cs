@@ -74,15 +74,15 @@ using System.Drawing.Drawing2D;
 
 
 
-[assembly: AssemblyVersion("2.8.5.0")]
+[assembly: AssemblyVersion("2.9.0.0")]
 
 
 
-[assembly: AssemblyFileVersion("2.8.5.0")]
+[assembly: AssemblyFileVersion("2.9.0.0")]
 
 
 
-[assembly: AssemblyInformationalVersion("2.8.5-local-map")]
+[assembly: AssemblyInformationalVersion("2.9.0-local-map")]
 
 
 
@@ -759,6 +759,8 @@ namespace ScumMiniMap {
 
 
         DateTime updated=DateTime.MinValue,next=DateTime.MinValue,sent;
+        // A request that timed out may still be answered by the game a little later.
+        DateTime lateResponseUntil=DateTime.MinValue;
 
 
 
@@ -1035,7 +1037,9 @@ namespace ScumMiniMap {
 
                         overlay.Size=new Size(savedWidth,savedHeight);
 
-            if(savedLeft>=0 && savedTop>=0) {
+            // -1,-1 means never placed. Monitors left of or above the primary one have
+            // negative coordinates, so any other value is a real saved position.
+            if(savedLeft!=-1 || savedTop!=-1) {
                 try {
                     Rectangle area=Screen.FromPoint(new Point(savedLeft,savedTop)).WorkingArea;
                     overlay.Location=new Point(Math.Max(area.Left,Math.Min(area.Right-savedWidth,savedLeft)),Math.Max(area.Top,Math.Min(area.Bottom-savedHeight,savedTop)));
@@ -1734,7 +1738,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.8.5";
+        public const string VersionString = "2.9.0";
 
 
 
@@ -1819,7 +1823,8 @@ namespace ScumMiniMap {
             using(var dialog=new UpdateProgressDialog(Localization.Get("UpdateAvailableDialogTitle"),Localization.Get("UpdateDownloading")+"  v"+plan.Manifest.VersionText)) {
                 Task work=null;
                 dialog.Shown+=(s,e)=> {
-                    work=Task.Run(()=>FileUpdate.Download(plan,staging,(offset,length,output,received,cancel)=>service.FetchRange(plan.Manifest.VersionText,offset,length,output,received,cancel),dialog.Report,dialog.Token));
+                    work=Task.Run(()=>FileUpdate.Download(plan,staging,(offset,length,output,received,cancel)=>service.FetchRange(plan.Manifest.VersionText,offset,length,output,received,cancel),dialog.Report,dialog.Token,
+                        (offset,length,output,received,cancel)=>service.FetchRangeFromOrigin(plan.Manifest.VersionText,offset,length,output,received,cancel)));
                     work.ContinueWith(t=> { try { dialog.BeginInvoke(new Action(()=>dialog.Close())); } catch(InvalidOperationException) {} });
                 };
                 RunUiModal(()=>dialog.ShowDialog(UiDialogOwner));
@@ -4259,7 +4264,11 @@ namespace ScumMiniMap {
 
         void RecordLocationHistory(PointF point,DateTime sampledAtUtc) {
             PruneLocationHistory(sampledAtUtc);
-            if(!locationHistory) return;
+            // Trail learning has its own setting; it must not stop when the visible history is off.
+            if(!locationHistory) {
+                if(!flight.Flying) try { NavTrails.Instance.RecordSample(point.X,point.Y,mapSidecarPaths.MapId,InBunker,sampledAtUtc); } catch {}
+                return;
+            }
             var sample=new LocationHistoryPoint {MapPoint=point,SampledAtUtc=sampledAtUtc,MapId=mapSidecarPaths.MapId,WorldPosition=position==null?null:new Position {X=position.X,Y=position.Y,Z=position.Z}};
             ObserveBunker();
             // nav-C: feed the same live samples to the persistent trail learner
@@ -6141,6 +6150,10 @@ namespace ScumMiniMap {
                     if(Native.InputTraceActive && pending) Native.TraceInput("copy clipboard changed parsed="+(p!=null));
                     sequence=current;
                     if(p!=null) {
+                        // Coordinates the player copied by hand are theirs to paste: take a fresh
+                        // snapshot next time instead of restoring older clipboard content over them.
+                        if(!pending && now>lateResponseUntil) clipboardSnapshotReady=false;
+                        lateResponseUntil=DateTime.MinValue;
                         Accept(text); failures=0;
                         if(pending) { responses++; note=Localization.Get("NoteCoordReceived"); }
                         if(pending && clipboardRestoreAllowed && Native.GetClipboardSequenceNumber()==current) {
@@ -6157,6 +6170,7 @@ namespace ScumMiniMap {
                 if(pending && !copyInProgress && (now-sent).TotalMilliseconds>Program.CopyResponseTimeoutMs(scumCopyModifierKey)) {
                     if(Native.InputTraceActive) Native.TraceInput("copy response timed out");
                     pending=false; failures++; note=Localization.T("NoteNoCoordsAttempt",failures);
+                    lateResponseUntil=now.AddSeconds(5);
                     if(failures>=3) {
                         next=now.AddMilliseconds(Program.CopyRetryDelayMs(scumCopyModifierKey));
                         note=scumCopyKey==Program.DefaultCopyKey && scumCopyScanCode==0?
