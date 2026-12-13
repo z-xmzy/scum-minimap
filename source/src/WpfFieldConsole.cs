@@ -1134,7 +1134,8 @@ namespace ScumMiniMap {
             MouseWheel+=(s,e)=> { if(ZoomRequested!=null)ZoomRequested(e.Delta>0?1:-1);e.Handled=true; };
             MouseLeftButtonDown+=(s,e)=> { if(Compact||State==null)return;BeginPointer(e.GetPosition(this));CaptureMouse();e.Handled=true; };
             MouseMove+=(s,e)=> { if(drag.HasValue&&e.LeftButton!=MouseButtonState.Pressed)CancelPointer();else MovePointer(e.GetPosition(this));UpdateHover(e.GetPosition(this)); };
-            MouseLeave+=(s,e)=> { ToolTip=null;hoverText=null; };
+            // Also hide the hover details card, not only the tooltip.
+            MouseLeave+=(s,e)=>ClearHover();
             ToolTipService.SetInitialShowDelay(this,250);ToolTipService.SetShowDuration(this,30000);
             MouseLeftButtonUp+=(s,e)=> { if(!drag.HasValue)return;EndPointer(e.GetPosition(this));ReleaseMouseCapture();e.Handled=true; };
             LostMouseCapture+=(s,e)=> { CancelPointer();contextPointer=null; };
