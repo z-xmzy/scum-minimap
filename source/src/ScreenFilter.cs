@@ -247,7 +247,7 @@ namespace ScumMiniMap {
         Process watchdog;bool disposed;
         // Only touch the disk when a restore file may exist: Sync calls RestoreAll
         // four times a second while the filter is off or SCUM is not in front.
-        bool restoreFilePending=true;
+        bool restoreFilePending=true;int nextLeftoverRestore=Environment.TickCount;
         static ScreenFilterController current;
         internal ScreenFilterSettings Settings { get; private set; }
         internal Status State { get; private set; }
@@ -359,7 +359,7 @@ namespace ScumMiniMap {
         void RestoreAll() {
             // Keep a display's saved ramp (and the restore file) until Windows accepts it:
             // dropping it would make the filtered ramp the next "original".
-            var failed=new List<string>();
+            var failed=new List<string>();bool hadOriginals=originals.Count>0;
             foreach(var pair in originals)if(!GammaDevice.Set(pair.Key,pair.Value))failed.Add(pair.Key);
             if(failed.Count>0) {
                 bool removed=false;
@@ -367,7 +367,16 @@ namespace ScumMiniMap {
                 if(removed)PersistOriginals();
             } else originals.Clear();
             appliedDevice=null;appliedRamp=null;appliedKey=null;Strength=0;
-            if(failed.Count==0&&restoreFilePending)try { if(File.Exists(restorePath))File.Delete(restorePath);restoreFilePending=false; }catch(Exception error) { Program.LogException("ScreenFilterRestoreDelete",error); }
+            if(failed.Count==0&&restoreFilePending) {
+                if(hadOriginals)try { if(File.Exists(restorePath))File.Delete(restorePath);restoreFilePending=false; }catch(Exception error) { Program.LogException("ScreenFilterRestoreDelete",error); }
+                else if(unchecked(Environment.TickCount-nextLeftoverRestore)>=0) {
+                    // Nothing applied this run, but a file is still here: the startup restore of an
+                    // earlier run's ramps did not get through (file locked). Restore from it, never
+                    // just delete it; retried every 10 s, not on every tick.
+                    nextLeftoverRestore=unchecked(Environment.TickCount+10000);
+                    try { ScreenFilterRestore.RestoreAndDelete(restorePath);restoreFilePending=File.Exists(restorePath); }catch(Exception error) { Program.LogException("ScreenFilterRestoreLeftover",error); }
+                }
+            }
             if(appliedSaturation!=100) { Magnification.SetMatrix(ScreenFilterMath.SaturationMatrix(100));appliedSaturation=100; }
         }
         static void EmergencyRestore() {

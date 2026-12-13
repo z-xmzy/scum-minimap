@@ -1468,9 +1468,9 @@ namespace ScumMiniMap {
                 MarkBandSegment(fineBand, fineBandCells, fine.Width, fine.Height, guide[i], guide[i + 1], bufferCells, MaxFineBandCells);
             if (fineBandCells.Count > MaxFineBandCells) { DebugFineBandCells = fineBandCells.Count; return null; }
             if (guide.Count == 1)
-                MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, startX, startY, bufferCells);
-            MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, startX, startY, bufferCells + 2);
-            MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, targetX, targetY, bufferCells + 2);
+                MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, startX, startY, bufferCells, MaxFineBandCells);
+            MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, startX, startY, bufferCells + 2, MaxFineBandCells);
+            MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, targetX, targetY, bufferCells + 2, MaxFineBandCells);
             DebugFineBandCells = fineBandCells.Count;
             if (fineBandCells.Count > MaxFineBandCells) return null;
             // Allocate the small local arrays used by the banded A*: one block of

@@ -683,7 +683,10 @@ namespace ScumMiniMap {
                     if(ShowKitEditor(dialog)!=DialogResult.OK)return;
                     if(dialog.ImportRequested) { ImportLegacyKit();return; }
                     var loaded=new SpawnCart(catalog);kitDatabase.LoadKit(dialog.KitId,loaded);
-                    kitDatabase.SaveCart(loaded);cart.ReplaceWith(loaded);RefreshCart();
+                    // Loading a kit replaces the saved cart, so an unreadable one needs the same
+                    // explicit confirmation as Clear; afterwards the cart saves normally again.
+                    if(cartLoadError!=null && RunDialogInteraction(()=>ThemedMessage.Show(this,Localization.Get("SpawnCartClearConfirm"),Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question))!=DialogResult.Yes)return;
+                    kitDatabase.SaveCart(loaded);cartLoadError=null;cart.ReplaceWith(loaded);RefreshCart();
                     status.Text=Localization.T("SpawnCartKitLoaded",dialog.KitName);
                 }
             }catch(Exception ex) { status.Text=Localization.T("SpawnCartFileError",ex.Message); }

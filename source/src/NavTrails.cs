@@ -221,9 +221,12 @@ namespace ScumMiniMap {
                     foreach (KeyValuePair<int, TrailCell> pair in read) {
                         TrailCell cell;
                         if (!cells.TryGetValue(pair.Key, out cell)) { cells[pair.Key] = pair.Value; continue; }
+                        // Only a late read after a failed one meets existing cells: those hold this
+                        // session's visits, which the file does not have yet, so they add up.
                         TrailCell old = pair.Value;
-                        if (old.Count > cell.Count) cell.Count = old.Count;
-                        if (old.Days > cell.Days) cell.Days = old.Days;
+                        bool sameDay = old.LastDay == cell.LastDay;
+                        cell.Count = (ushort)Math.Min(ushort.MaxValue, cell.Count + old.Count);
+                        cell.Days = sameDay ? Math.Max(cell.Days, old.Days) : (byte)Math.Min(byte.MaxValue, cell.Days + old.Days);
                         if (old.LastDay > cell.LastDay || cell.LastDay == 0) cell.LastDay = old.LastDay;
                         if (old.LastSeen > cell.LastSeen) cell.LastSeen = old.LastSeen;
                     }
@@ -233,9 +236,9 @@ namespace ScumMiniMap {
         }
 
         // Called under the gate before any save: false while the existing file is unreadable.
-        bool CanSaveLocked() {
+        bool CanSaveLocked(bool now = false) {
             if (!loadFailed) return true;
-            if (DateTime.UtcNow < loadRetryUtc) return false;
+            if (!now && DateTime.UtcNow < loadRetryUtc) return false;
             LoadFrom(TrailPath);
             if (!loadFailed) version++;
             return !loadFailed;
@@ -247,19 +250,23 @@ namespace ScumMiniMap {
             int sizeHint;
             // Let a background save finish first: it may hold the newest changes (it cleared
             // dirty when it took its snapshot), and two writers must not race on the file.
+            // The idle check and taking the save happen under one lock, so a background save
+            // cannot start in between. On exit the unreadable-file check is retried at once.
             DateTime waitUntil = DateTime.UtcNow.AddSeconds(5);
             while (true) {
-                lock (gate) { if (!saving) break; }
+                lock (gate) {
+                    if (!saving) {
+                        if (!dirty) return;
+                        if (!CanSaveLocked(true)) return;
+                        dirty = false;
+                        saving = true;
+                        snapshot = SnapshotLocked();
+                        sizeHint = cells.Count;
+                        break;
+                    }
+                }
                 if (DateTime.UtcNow > waitUntil) return;
                 Thread.Sleep(20);
-            }
-            lock (gate) {
-                if (!dirty) return;
-                if (!CanSaveLocked()) return;
-                dirty = false;
-                saving = true;
-                snapshot = SnapshotLocked();
-                sizeHint = cells.Count;
             }
             try {
                 WriteSnapshot(snapshot, sizeHint);

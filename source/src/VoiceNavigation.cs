@@ -100,7 +100,9 @@ namespace ScumMiniMap {
                         for(int i=0;i<n;i++) if(a[i]!=b[i]) return false;
                     }
                 }
-            } catch(IOException) { return false; } catch(UnauthorizedAccessException) { return false; }
+            // A file that cannot be read right now (held open elsewhere) could not be replaced
+            // either: leave it, as the old size-only check did.
+            } catch(IOException) { return true; } catch(UnauthorizedAccessException) { return true; }
             finally { source.Position=0; }
         }
         internal static void InstallBundled(string root) {
@@ -115,7 +117,9 @@ namespace ScumMiniMap {
                     // Replace a bundled clip that a newer build changed; identical clips are left alone.
                     // Compared by content: a re-recorded clip of the same duration has the same size.
                     if(SameContent(path,source)) continue;
-                    using(FileStream destination=File.Create(path)) source.CopyTo(destination);
+                    // One clip that cannot be replaced (read-only, in use) must not stop the rest.
+                    try { using(FileStream destination=File.Create(path)) source.CopyTo(destination); }
+                    catch(IOException) { } catch(UnauthorizedAccessException) { }
                 }
             }
         }
@@ -239,7 +243,11 @@ namespace ScumMiniMap {
         // Playback was stopped part way (chat opened, game left): the cut phrase may be
         // announced again once guidance resumes, instead of counting as heard.
         internal void ForgetUnfinished(DateTime now) {
-            if((now-lastAnnouncedAt).TotalSeconds<8) foreach(var item in lastAnnounced) spoken.Remove(item);
+            if((now-lastAnnouncedAt).TotalSeconds<8 && lastAnnounced.Count>0) {
+                foreach(var item in lastAnnounced) spoken.Remove(item);
+                // The phrase was cut, so its pause before the next phrase does not apply either.
+                lastSpoken=DateTime.MinValue;
+            }
             lastAnnounced.Clear();
         }
         readonly List<Spoken> spoken=new List<Spoken>();
@@ -439,7 +447,7 @@ namespace ScumMiniMap {
         void TrackMovement(PointF player,DateTime now,bool usableRoute) {
             if(!hasPrevious) { previousPlayer=player; previousTime=now; previousSegment=nearestSegment; hasPrevious=true; return; }
             double travel=RoadRouter.DistanceMeters(previousPlayer,player),dt=(now-previousTime).TotalSeconds;
-            if(dt>5 || travel>150) { previousPlayer=player; previousTime=now; backwardsMetres=0; WrongWay=false; Speed=0; return; }
+            if(dt>5 || travel>150) { previousPlayer=player; previousTime=now; previousSegment=nearestSegment; backwardsMetres=0; WrongWay=false; Speed=0; return; }
             if(travel<3 || dt<=0) return;
             Speed=Math.Min(100,travel/dt);
             if(usableRoute && nearest<35) {
@@ -454,7 +462,9 @@ namespace ScumMiniMap {
                 if(alignment<-.6 && previousSegment!=nearestSegment && previousSegment>=1 && previousSegment<path.Length) {
                     PointF pa=path[previousSegment-1],pb=path[previousSegment];
                     double px=(pb.X-pa.X)*15216.18,py=(pb.Y-pa.Y)*15236.18,plength=Math.Sqrt(px*px+py*py);
-                    if(plength>=.001 && (mx*px+my*py)/(travel*plength)>=-.6) alignment=0;
+                    // Only a movement that clearly follows the previous segment forward is excused;
+                    // backing through a run of short bends stays wrong way.
+                    if(plength>=.001 && (mx*px+my*py)/(travel*plength)>=.5) alignment=0;
                 }
                 backwardsMetres=alignment<-.6?backwardsMetres+travel:0;
                 WrongWay=backwardsMetres>=10;

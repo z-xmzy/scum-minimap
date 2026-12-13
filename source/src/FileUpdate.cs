@@ -260,6 +260,10 @@ namespace ScumMiniMap {
                 WaitForExit(request.ProcessId,request.StartTicks,20000);
                 StopProcessesUnder(root);
                 string backupRoot=Path.Combine(staging,"backup");
+                // Mark the backup as needed before the first file moves, so neither a failed rollback
+                // nor an update killed part way leaves it to startup cleanup. Cleared once the
+                // install, or a complete rollback, no longer needs it.
+                File.WriteAllText(Path.Combine(staging,KeepMarker),"Update in progress.");
                 foreach(string relative in request.Files) {
                     string source=Path.Combine(staging,"files",relative),target=Path.Combine(root,relative);
                     if(!File.Exists(source))throw new FileNotFoundException("Staged update file is missing.",relative);
@@ -271,6 +275,7 @@ namespace ScumMiniMap {
                     MoveWithRetry(source,target);
                 }
                 UpdateUninstallVersion(root,request.Version);
+                try { File.Delete(Path.Combine(staging,KeepMarker)); } catch {}
                 message="Update installed successfully. SCUM MiniMap v"+request.Version;
             } catch(Exception ex) {
                 // Roll back in reverse order so the previous version starts again.
@@ -280,8 +285,10 @@ namespace ScumMiniMap {
                     File.Move(backups[i].Key,backups[i].Value);
                 } catch { restored=false; }
                 foreach(string path in created)try { File.Delete(path); } catch {}
-                if(restored)message="Update failed; the previous version was restored. "+ex.Message;
-                else {
+                if(restored) {
+                    message="Update failed; the previous version was restored. "+ex.Message;
+                    try { if(stagingFolder!=null)File.Delete(Path.Combine(stagingFolder,KeepMarker)); } catch {}
+                } else {
                     // Keep the backup: startup cleanup would otherwise delete the only copy.
                     try { if(stagingFolder!=null)File.WriteAllText(Path.Combine(stagingFolder,KeepMarker),ex.ToString()); } catch {}
                     message="Update failed and some files could not be restored. Please reinstall SCUM MiniMap. "+ex.Message;
@@ -383,9 +390,11 @@ namespace ScumMiniMap {
                 if(!Directory.Exists(folder))return;
                 foreach(string update in Directory.GetDirectories(folder)) {
                     try {
-                        if(File.Exists(Path.Combine(update,KeepMarker)))continue;
+                        // Lock first, then the marker: the updater writes the marker before it
+                        // releases the lock, so a cleanup racing the end of an update sees one of them.
                         string lockPath=Path.Combine(update,ApplyingLock);
                         if(File.Exists(lockPath)) { File.Delete(lockPath);if(File.Exists(lockPath))continue; }
+                        if(File.Exists(Path.Combine(update,KeepMarker)))continue;
                         Directory.Delete(update,true);
                     } catch {}
                 }

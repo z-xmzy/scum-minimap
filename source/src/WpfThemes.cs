@@ -114,7 +114,9 @@ namespace ScumMiniMap {
                         if(stream==null)continue;
                         string path=Path.Combine(folder,name);
                         if(VoicePacks.SameContent(path,stream))continue;
-                        using(var file=File.Create(path))stream.CopyTo(file);
+                        // One font that cannot be replaced (read-only, in use) must not stop the rest.
+                        try { using(var file=File.Create(path))stream.CopyTo(file); }
+                        catch(IOException error) { Program.LogException("ThemeFont",error); }catch(UnauthorizedAccessException error) { Program.LogException("ThemeFont",error); }
                     }
                 }
                 fontBase=new Uri(Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar);

@@ -108,11 +108,14 @@ namespace ScumMiniMap {
                     var release=service.CheckVersion(version.ToString(3));
                     if(!string.IsNullOrEmpty(release.Sha256))manifest="schema=1\nversion="+release.VersionText+"\nsha256="+release.Sha256+"\n";
                     else {
-                        // Installer releases (schema 3) publish no hash for the bare exe. This exe is
-                        // already running elevated, so hand over its own hash and version.
-                        string ownHash;using(var sha=System.Security.Cryptography.SHA256.Create())using(var stream=File.OpenRead(source))
-                            ownHash=BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
-                        manifest="schema=1\nversion="+version.ToString(3)+"\nsha256="+ownHash+"\n";
+                        // Installer releases (schema 3) publish no hash for the bare exe in update.txt; the
+                        // release's file list (files.txt) has it. Using that, a modified or damaged exe with
+                        // a release version number is still refused instead of trusting its own hash.
+                        var files=service.CheckFiles(version.ToString(3));
+                        FileManifest.Entry exe=null;
+                        foreach(var entry in files.Files)if(string.Equals(Path.GetFileName(entry.Path),"SkynettMiniMap.exe",StringComparison.OrdinalIgnoreCase)) { exe=entry;break; }
+                        if(exe==null || string.IsNullOrEmpty(exe.Sha256))throw new InvalidDataException("The release does not list the MiniMap executable.");
+                        manifest="schema=1\nversion="+files.VersionText+"\nsha256="+exe.Sha256.ToLowerInvariant()+"\n";
                     }
                 }
                 string status=Path.Combine(Program.UserDataDirectory,"update-result.txt");

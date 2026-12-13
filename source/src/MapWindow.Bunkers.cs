@@ -65,6 +65,7 @@ namespace ScumMiniMap {
         bool bunkerAllFloors=true;
         readonly Dictionary<string,Task<Tuple<BunkerFloor,BitmapSource>>> bunkerComposites=new Dictionary<string,Task<Tuple<BunkerFloor,BitmapSource>>>();
         readonly Dictionary<string,DateTime> bunkerCompositeRetry=new Dictionary<string,DateTime>();
+        readonly Dictionary<string,int> bunkerCompositeFailures=new Dictionary<string,int>();
         Tuple<BunkerFloor,BitmapSource> BunkerAllFloors(string bunkerId) {
             Task<Tuple<BunkerFloor,BitmapSource>> task;
             DateTime retry;
@@ -80,10 +81,16 @@ namespace ScumMiniMap {
                 // Fall back to one floor at a time. The failure is logged once and the composite is
                 // built again after a pause (a floor image briefly locked by antivirus or an update).
                 Program.LogException("BunkerComposite",task.Exception.GetBaseException());
-                bunkerComposites.Remove(bunkerId);bunkerCompositeRetry[bunkerId]=DateTime.UtcNow.AddSeconds(30);
+                // 30 s, then longer pauses up to 10 min, so a floor image that stays missing is not
+                // repainted and logged every half minute.
+                int failures;bunkerCompositeFailures.TryGetValue(bunkerId,out failures);bunkerCompositeFailures[bunkerId]=failures+1;
+                bunkerComposites.Remove(bunkerId);bunkerCompositeRetry[bunkerId]=DateTime.UtcNow.AddSeconds(Math.Min(600,30<<Math.Min(failures,5)));
                 return null;
             }
-            return task.Status==TaskStatus.RanToCompletion?task.Result:null;
+            if(task.Status!=TaskStatus.RanToCompletion)return null;
+            // Back-off counts only failures in a row.
+            bunkerCompositeFailures.Remove(bunkerId);bunkerCompositeRetry.Remove(bunkerId);
+            return task.Result;
         }
         static BitmapSource LoadBunkerImage(BunkerFloor floor) {
             byte[] bytes=File.ReadAllBytes(floor.ImagePath);

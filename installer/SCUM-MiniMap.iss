@@ -47,7 +47,12 @@ DefaultGroupName={#AppName}
 #endif
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+#ifdef TestInstall
+; Older test installers recorded the real installation's folder; never reuse it.
+UsePreviousAppDir=no
+#else
 UsePreviousAppDir=yes
+#endif
 LicenseFile=LICENSE-installer.txt
 OutputDir={#OutputDir}
 OutputBaseFilename=SCUM-MiniMap-Setup-{#AppVersion}

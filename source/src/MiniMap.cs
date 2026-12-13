@@ -759,6 +759,8 @@ namespace ScumMiniMap {
 
 
         DateTime updated=DateTime.MinValue,next=DateTime.MinValue,sent;
+        // A request that timed out may still be answered by the game a little later.
+        DateTime lateResponseUntil=DateTime.MinValue;
 
 
 
@@ -6150,7 +6152,8 @@ namespace ScumMiniMap {
                     if(p!=null) {
                         // Coordinates the player copied by hand are theirs to paste: take a fresh
                         // snapshot next time instead of restoring older clipboard content over them.
-                        if(!pending) clipboardSnapshotReady=false;
+                        if(!pending && now>lateResponseUntil) clipboardSnapshotReady=false;
+                        lateResponseUntil=DateTime.MinValue;
                         Accept(text); failures=0;
                         if(pending) { responses++; note=Localization.Get("NoteCoordReceived"); }
                         if(pending && clipboardRestoreAllowed && Native.GetClipboardSequenceNumber()==current) {
@@ -6167,6 +6170,7 @@ namespace ScumMiniMap {
                 if(pending && !copyInProgress && (now-sent).TotalMilliseconds>Program.CopyResponseTimeoutMs(scumCopyModifierKey)) {
                     if(Native.InputTraceActive) Native.TraceInput("copy response timed out");
                     pending=false; failures++; note=Localization.T("NoteNoCoordsAttempt",failures);
+                    lateResponseUntil=now.AddSeconds(5);
                     if(failures>=3) {
                         next=now.AddMilliseconds(Program.CopyRetryDelayMs(scumCopyModifierKey));
                         note=scumCopyKey==Program.DefaultCopyKey && scumCopyScanCode==0?
