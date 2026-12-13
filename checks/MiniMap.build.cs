@@ -930,9 +930,14 @@ namespace ScumMiniMap {
             mapSidecarPaths.EnsureImage(map);
             zonesPath=mapSidecarPaths.ZonesPath;
             customWaypointsPath=mapSidecarPaths.WaypointsPath;
+            InitServerProfiles();
             try {
+                if(zonesLoadFailed||(activeProfileKey==null&&serverProfiles!=null&&serverProfiles.Migrated))
+                    throw new InvalidDataException(Localization.Get("NoteZonesLoadFail"));
                 bool migrated;
-                zones=MapSidecarStore.Load(mapSidecarPaths,Path.Combine(dataFolder,"zones.tsv"),!customMapLoaded,out migrated);
+                zones=ProfileStorageBlocked?MapSidecarStore.Reload(mapSidecarPaths):
+                    MapSidecarStore.Load(mapSidecarPaths,Path.Combine(dataFolder,"zones.tsv"),!customMapLoaded,out migrated);
+                zonesLoadFailed=false;
                 if(File.Exists(zonesPath)) lastZonesFileWriteTimeUtc=File.GetLastWriteTimeUtc(zonesPath);
                 if(File.Exists(customWaypointsPath)) lastWaypointsFileWriteTimeUtc=File.GetLastWriteTimeUtc(customWaypointsPath);
             } catch(InvalidDataException) { zonesLoadFailed=true; note=Localization.Get("NoteZonesLoadFail"); }
@@ -1753,6 +1758,7 @@ namespace ScumMiniMap {
         bool UpdatePromptUiBusy {
             get { return panelOpening||adminCommandBusy||relativeTeleportBusy||copyInProgress||Native.CopyInProgress||chat.Paused||inventoryInputLocked; }
         }
+        internal bool WpfUpdateUiBusy { get { return UpdatePromptUiBusy||updateCheckRunning; } }
 
 
 
@@ -2396,13 +2402,10 @@ namespace ScumMiniMap {
 
             IWin32Window owner = (SettingsVisible && IsHandleCreated) ? (IWin32Window)this : null;
             try {
-                List<MapZone> existingWaypoints=zones.Where(IsCustomWaypointZone).ToList();
-                List<MapZone> editableZones=zones.Where(zone=>!IsCustomWaypointZone(zone)).ToList();
-                using(ZoneEditor editor=new ZoneEditor(map,editableZones,zonesPath,value=> {
-                    zones=value.Concat(existingWaypoints).ToList();
-                    try { if(File.Exists(zonesPath)) lastZonesFileWriteTimeUtc=File.GetLastWriteTimeUtc(zonesPath); } catch {}
-                    SettingsChanged();
-                },existingWaypoints)) {
+                if(ProfileStorageBlocked)throw new InvalidDataException(Localization.Get("NoteZonesLoadFail"));
+                List<MapZone> editableZones=zones.Where(zone=>!MapSidecarStore.IsWaypoint(zone)).ToList();
+                using(ZoneEditor editor=new ZoneEditor(map,editableZones,zonesPath,ProfileZonesSaved) {
+                    WaypointsPath=customWaypointsPath,SaveSwitchedWaypoints=SaveSwitchedProfileZones }) {
                     if(!string.IsNullOrEmpty(file))editor.Shown+=async(s,e)=>await editor.ImportAutomatic(file);
                     OverlayTheme.Frame(editor,Localization.Get("HeaderMapZones"),()=>editor.Close());
                     if(owner == null) editor.StartPosition = FormStartPosition.CenterScreen;
@@ -3569,7 +3572,7 @@ namespace ScumMiniMap {
         bool TryCommitZones(List<MapZone> candidate,IWin32Window owner) { return TryCommitZonesCore(candidate,owner,false); }
         bool TryCommitZonesCore(List<MapZone> candidate,IWin32Window owner,bool silent) {
             try {
-                if(zonesLoadFailed) throw new InvalidDataException(Localization.Get("NoteZonesLoadFail"));
+                if(zonesLoadFailed||ProfileStorageBlocked) throw new InvalidDataException(Localization.Get("NoteZonesLoadFail"));
                 MapSidecarStore.Save(mapSidecarPaths,candidate);
                 zones=candidate;
                 try { lastZonesFileWriteTimeUtc=File.GetLastWriteTimeUtc(zonesPath); } catch(IOException) {} catch(UnauthorizedAccessException) {}
@@ -4394,8 +4397,10 @@ namespace ScumMiniMap {
                 try {
                     DateTime zonesWrite=File.Exists(zonesPath)?File.GetLastWriteTimeUtc(zonesPath):DateTime.MinValue;
                     DateTime waypointsWrite=File.Exists(customWaypointsPath)?File.GetLastWriteTimeUtc(customWaypointsPath):DateTime.MinValue;
-                    if(zonesWrite>lastZonesFileWriteTimeUtc || waypointsWrite>lastWaypointsFileWriteTimeUtc) {
+                    if(!ProfileStorageBlocked && !(pendingSwitchForced&&pendingSwitchKey!=null) &&
+                        (zonesWrite>lastZonesFileWriteTimeUtc || waypointsWrite>lastWaypointsFileWriteTimeUtc)) {
                         zones=MapSidecarStore.Reload(mapSidecarPaths);
+                        zonesLoadFailed=false;
                         lastZonesFileWriteTimeUtc=zonesWrite;
                         lastWaypointsFileWriteTimeUtc=waypointsWrite;
                         InvalidateFullMapSidebar();
