@@ -87,6 +87,22 @@ namespace ScumMiniMap {
             return Directory.GetDirectories(root).Where(dir=>RequiredClips(Path.GetFileName(dir)).All(file=>File.Exists(Path.Combine(dir,file))))
                 .Select(Path.GetFileName).OrderBy(name=>name,StringComparer.CurrentCultureIgnoreCase).ToArray();
         }
+        // True when the file already holds exactly the bytes of the stream; the stream is rewound.
+        internal static bool SameContent(string path,Stream source) {
+            try {
+                if(!File.Exists(path) || new FileInfo(path).Length!=source.Length) return false;
+                byte[] a=new byte[65536],b=new byte[65536];
+                using(FileStream file=File.OpenRead(path)) {
+                    while(true) {
+                        int n=source.Read(a,0,a.Length);
+                        if(n==0) return file.Read(b,0,1)==0;
+                        int m=0; while(m<n) { int r=file.Read(b,m,n-m); if(r==0) return false; m+=r; }
+                        for(int i=0;i<n;i++) if(a[i]!=b[i]) return false;
+                    }
+                }
+            } catch(IOException) { return false; } catch(UnauthorizedAccessException) { return false; }
+            finally { source.Position=0; }
+        }
         internal static void InstallBundled(string root) {
             Assembly assembly=typeof(VoicePacks).Assembly;
             foreach(string resource in assembly.GetManifestResourceNames()) {
@@ -97,7 +113,8 @@ namespace ScumMiniMap {
                 string path=Path.Combine(directory,parts[2]);
                 using(Stream source=assembly.GetManifestResourceStream(resource)) {
                     // Replace a bundled clip that a newer build changed; identical clips are left alone.
-                    if(File.Exists(path) && new FileInfo(path).Length==source.Length) continue;
+                    // Compared by content: a re-recorded clip of the same duration has the same size.
+                    if(SameContent(path,source)) continue;
                     using(FileStream destination=File.Create(path)) source.CopyTo(destination);
                 }
             }
@@ -216,6 +233,15 @@ namespace ScumMiniMap {
     }
     internal sealed class VoiceNavigator {
         sealed class Spoken { internal PointF Point; internal string Action; internal int Stage; }
+        // The entries the latest phrase added: forgotten again when that phrase is cut off.
+        readonly List<Spoken> lastAnnounced=new List<Spoken>();
+        DateTime lastAnnouncedAt=DateTime.MinValue;
+        // Playback was stopped part way (chat opened, game left): the cut phrase may be
+        // announced again once guidance resumes, instead of counting as heard.
+        internal void ForgetUnfinished(DateTime now) {
+            if((now-lastAnnouncedAt).TotalSeconds<8) foreach(var item in lastAnnounced) spoken.Remove(item);
+            lastAnnounced.Clear();
+        }
         readonly List<Spoken> spoken=new List<Spoken>();
         readonly Dictionary<string,JunctionInfo> junctions=new Dictionary<string,JunctionInfo>();
         DateTime lastSpoken=DateTime.MinValue,lastWrongWarning=DateTime.MinValue;
@@ -228,6 +254,7 @@ namespace ScumMiniMap {
         DateTime deviationSince=DateTime.MinValue;
         bool outsideCorridor;
         PointF previousPlayer;
+        int previousSegment;
         bool hasPrevious;
         DateTime previousTime;
         double backwardsMetres;
@@ -410,7 +437,7 @@ namespace ScumMiniMap {
             return null;
         }
         void TrackMovement(PointF player,DateTime now,bool usableRoute) {
-            if(!hasPrevious) { previousPlayer=player; previousTime=now; hasPrevious=true; return; }
+            if(!hasPrevious) { previousPlayer=player; previousTime=now; previousSegment=nearestSegment; hasPrevious=true; return; }
             double travel=RoadRouter.DistanceMeters(previousPlayer,player),dt=(now-previousTime).TotalSeconds;
             if(dt>5 || travel>150) { previousPlayer=player; previousTime=now; backwardsMetres=0; WrongWay=false; Speed=0; return; }
             if(travel<3 || dt<=0) return;
@@ -421,10 +448,18 @@ namespace ScumMiniMap {
                 double dx=(b.X-a.X)*15216.18,dy=(b.Y-a.Y)*15236.18;
                 double length=Math.Sqrt(dx*dx+dy*dy);
                 double alignment=length<.001?0:(mx*dx+my*dy)/(travel*length);
+                // Across a hairpin one fix can land on the outgoing leg while the movement since
+                // the last fix still follows the incoming one: only call it wrong way when the
+                // movement also runs against the segment the previous fix was on.
+                if(alignment<-.6 && previousSegment!=nearestSegment && previousSegment>=1 && previousSegment<path.Length) {
+                    PointF pa=path[previousSegment-1],pb=path[previousSegment];
+                    double px=(pb.X-pa.X)*15216.18,py=(pb.Y-pa.Y)*15236.18,plength=Math.Sqrt(px*px+py*py);
+                    if(plength>=.001 && (mx*px+my*py)/(travel*plength)>=-.6) alignment=0;
+                }
                 backwardsMetres=alignment<-.6?backwardsMetres+travel:0;
                 WrongWay=backwardsMetres>=10;
             } else { WrongWay=false; backwardsMetres=0; }
-            previousPlayer=player; previousTime=now;
+            previousPlayer=player; previousTime=now; previousSegment=nearestSegment;
         }
         // The prompt for a cue at a stage (0 = just before it, otherwise the early distance).
         string[] Phrase(VoiceCue cue,int stage) {
@@ -491,9 +526,10 @@ namespace ScumMiniMap {
                 : spoken.Any(item=>item.Action==cue.Action && item.Stage<=stage && RoadRouter.DistanceMeters(item.Point,cue.Point)<30)) return null;
             string[] phrase=Phrase(cue,stage);
             if(phrase==null) return null;
-            spoken.Add(new Spoken { Point=cue.Point,Action=cue.Action,Stage=stage });
+            var announced=new Spoken { Point=cue.Point,Action=cue.Action,Stage=stage };
+            spoken.Add(announced); lastAnnounced.Clear(); lastAnnounced.Add(announced); lastAnnouncedAt=now;
             // The surface change spoken with this turn is not announced again on its own.
-            if(cue.Suffix!=null) spoken.Add(new Spoken { Point=cue.SuffixPoint,Action=cue.Suffix,Stage=0 });
+            if(cue.Suffix!=null) { var suffix=new Spoken { Point=cue.SuffixPoint,Action=cue.Suffix,Stage=0 }; spoken.Add(suffix); lastAnnounced.Add(suffix); }
             while(spoken.Count>256) spoken.RemoveAt(0);
             lastSpoken=now; continueSpoken=false;
             return phrase;

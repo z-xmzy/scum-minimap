@@ -352,26 +352,45 @@ namespace ScumMiniMap {
             if (compB != 0 && compB != compA) candidates[candidateCount++] = compB;
             if (fineRoadMain != 0 && fineRoadMain != compA && fineRoadMain != compB) candidates[candidateCount++] = fineRoadMain;
             const int maxConnectorCells = 400; // refuse a >1.6 km straight connector
+            const double ConnectorKmh = 15.0;  // off-road connector speed when comparing networks
             int startNode = -1, targetNode = -1;
             double startConnector = 0, targetConnector = 0;
             int[] nodePath = null;
             List<PointF> startApproach=null, endApproach=null;
             System.Diagnostics.Stopwatch roadWatch = System.Diagnostics.Stopwatch.StartNew();
-            for (int i = 0; i < candidateCount && nodePath == null; i++) {
+            // Every candidate network is tried and the quickest whole trip wins: the first one that
+            // connects can be a short isolated road that leaves a long off-road connector, while
+            // the main road a few metres away gives a far better route.
+            double bestSeconds = double.MaxValue;
+            for (int i = 0; i < candidateCount; i++) {
                 ushort comp = candidates[i];
                 double sd, td;
+                List<PointF> sa, ea;
                 // navA27 (P0-2): true nearest *legal* access point inside this component.
                 // No legal access -> try the next candidate component, then fail: a road
                 // route must never invent a straight line across water/blocked ground.
-                int s = RoadAccess(playerPt, comp, maxConnectorCells, out startApproach, out sd);
+                int s = RoadAccess(playerPt, comp, maxConnectorCells, out sa, out sd);
                 if(s<0)continue;
-                int t = RoadAccess(targetPt, comp, maxConnectorCells, out endApproach, out td);
+                int t = RoadAccess(targetPt, comp, maxConnectorCells, out ea, out td);
                 if (s < 0 || t < 0) continue;
-                startNode = s; targetNode = t; startConnector = sd; targetConnector = td;
+                double connectorSeconds = (sd + td) * 3.6 / ConnectorKmh;
+                if (connectorSeconds >= bestSeconds) continue;
                 System.Diagnostics.Stopwatch astarWatch = System.Diagnostics.Stopwatch.StartNew();
-                nodePath = RoadAStar(startNode, targetNode);
+                int[] candidatePath = RoadAStar(s, t);
                 astarWatch.Stop();
                 DebugRoadAStarMs = astarWatch.Elapsed.TotalMilliseconds;
+                if (candidatePath == null || candidatePath.Length < 1) continue;
+                double roadSeconds = 0;
+                for (int ni = 1; ni < candidatePath.Length; ni++) {
+                    int pcell = roadGraph.CellOfNode[candidatePath[ni - 1]], ccell = roadGraph.CellOfNode[candidatePath[ni]];
+                    int ddx = ccell % fine.Width - pcell % fine.Width, ddy = ccell / fine.Width - pcell / fine.Width;
+                    double m = Math.Sqrt(ddx * ddx * fine.MetersX * fine.MetersX + ddy * ddy * fine.MetersY * fine.MetersY);
+                    roadSeconds += m * (fine.Data[ccell] == CostDirt ? 3.6 / 40.0 : 3.6 / 60.0);
+                }
+                if (connectorSeconds + roadSeconds >= bestSeconds) continue;
+                bestSeconds = connectorSeconds + roadSeconds;
+                startNode = s; targetNode = t; startConnector = sd; targetConnector = td;
+                startApproach = sa; endApproach = ea; nodePath = candidatePath;
                 if (nodePath != null && nodePath.Length > 0) {
                     DebugRoadStartCell = roadGraph.CellOfNode[nodePath[0]];
                     DebugRoadTargetCell = roadGraph.CellOfNode[nodePath[nodePath.Length - 1]];

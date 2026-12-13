@@ -80,7 +80,11 @@ namespace ScumMiniMap {
             if(voicePreview && voicePlayer!=null && voicePlayer.Busy) return;
             voicePreview=false;
             if(InBunker) { StopVoice();return; }
-            if(!gameFocused || chat.Paused || SettingsVisible || position==null || (now-updated).TotalSeconds>5) { StopVoice(); return; }
+            if(!gameFocused || chat.Paused || SettingsVisible || position==null || (now-updated).TotalSeconds>5) {
+                // A turn phrase cut off here was not heard: let it be announced again on return.
+                if(voicePlayer!=null && voicePlayer.Busy) voiceNavigator.ForgetUnfinished(now);
+                StopVoice(); return;
+            }
             // Muting speech must not disable wrong-way/off-route detection.
             if(!voiceEnabled)StopVoice();
             if(!Object.ReferenceEquals(voiceTarget,searchTarget)) {

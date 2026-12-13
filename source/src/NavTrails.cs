@@ -79,6 +79,10 @@ namespace ScumMiniMap {
         int pendingNewCells;
         volatile bool dirty;
         bool saving;
+        // The trail file exists but could not be read (locked by another program, damaged):
+        // never overwrite it with this session's samples alone; retry the read now and then.
+        bool loadFailed;
+        DateTime loadRetryUtc;
         DateTime lastSaveUtc = DateTime.UtcNow;
 
         // Last accepted sample (UV) used for the >=3 m / >=1 s sampling rule and
@@ -165,23 +169,29 @@ namespace ScumMiniMap {
         }
 
         void LoadFrom(string path) {
+            // Read into a separate table and merge only a complete read, so a failure part way
+            // through does not leave a truncated table that a later save would write out.
+            Dictionary<int, TrailCell> live = cells;
+            cells = new Dictionary<int, TrailCell>(1024);
+            bool ok = false;
             try {
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) { ok = true; return; }
                 FileInfo info = new FileInfo(path);
-                if (info.Length > MaxFileBytes * 2L) return; // corrupt/foreign file: ignore
+                if (info.Length > MaxFileBytes * 2L) { ok = true; return; } // corrupt/foreign file: ignore, may be replaced
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (GZipStream zip = new GZipStream(stream, CompressionMode.Decompress))
                 using (BinaryReader reader = new BinaryReader(zip)) {
                     byte[] magic = reader.ReadBytes(4);
-                    if (magic.Length != 4 || magic[0] != 'N' || magic[1] != 'A' || magic[2] != 'V' || magic[3] != 'T') return;
+                    if (magic.Length != 4 || magic[0] != 'N' || magic[1] != 'A' || magic[2] != 'V' || magic[3] != 'T') { ok = true; return; }
                     int format = reader.ReadUInt16();
                     reader.ReadUInt16(); // reserved
                     int width = (int)reader.ReadUInt32();
                     int height = (int)reader.ReadUInt32();
                     int count = (int)reader.ReadUInt32();
-                    if (format != FormatVersion) return;
-                    if (width != CanonicalWidth || height != CanonicalHeight || count < 0) return;
-                    if (count > MaxCells * 4) return; // implausible, treat as corrupt
+                    // Another format or grid: ignored and replaced on the next save, as before.
+                    if (format != FormatVersion) { ok = true; return; }
+                    if (width != CanonicalWidth || height != CanonicalHeight || count < 0) { ok = true; return; }
+                    if (count > MaxCells * 4) { ok = true; return; } // implausible, treat as corrupt
                     for (int i = 0; i < count; i++) {
                         int cellIndex = (int)reader.ReadUInt32();
                         ushort visits = reader.ReadUInt16();
@@ -200,17 +210,52 @@ namespace ScumMiniMap {
                         if (lastSeen > cell.LastSeen) cell.LastSeen = lastSeen;
                     }
                 }
-                PruneLocked(MaxCells);
+                ok = true;
             } catch { }
+            finally {
+                Dictionary<int, TrailCell> read = cells;
+                cells = live;
+                loadFailed = !ok;
+                loadRetryUtc = DateTime.UtcNow.AddSeconds(60);
+                if (ok) {
+                    foreach (KeyValuePair<int, TrailCell> pair in read) {
+                        TrailCell cell;
+                        if (!cells.TryGetValue(pair.Key, out cell)) { cells[pair.Key] = pair.Value; continue; }
+                        TrailCell old = pair.Value;
+                        if (old.Count > cell.Count) cell.Count = old.Count;
+                        if (old.Days > cell.Days) cell.Days = old.Days;
+                        if (old.LastDay > cell.LastDay || cell.LastDay == 0) cell.LastDay = old.LastDay;
+                        if (old.LastSeen > cell.LastSeen) cell.LastSeen = old.LastSeen;
+                    }
+                    PruneLocked(MaxCells);
+                }
+            }
+        }
+
+        // Called under the gate before any save: false while the existing file is unreadable.
+        bool CanSaveLocked() {
+            if (!loadFailed) return true;
+            if (DateTime.UtcNow < loadRetryUtc) return false;
+            LoadFrom(TrailPath);
+            if (!loadFailed) version++;
+            return !loadFailed;
         }
 
         internal void Flush() {
             EnsureLoaded();
             NavTrailCell[] snapshot;
             int sizeHint;
+            // Let a background save finish first: it may hold the newest changes (it cleared
+            // dirty when it took its snapshot), and two writers must not race on the file.
+            DateTime waitUntil = DateTime.UtcNow.AddSeconds(5);
+            while (true) {
+                lock (gate) { if (!saving) break; }
+                if (DateTime.UtcNow > waitUntil) return;
+                Thread.Sleep(20);
+            }
             lock (gate) {
                 if (!dirty) return;
-                if (saving) { /* a background save is in flight, it will catch the snapshot */ }
+                if (!CanSaveLocked()) return;
                 dirty = false;
                 saving = true;
                 snapshot = SnapshotLocked();
@@ -237,6 +282,7 @@ namespace ScumMiniMap {
                     if (!due) return;
                 }
                 if (!dirty) return;
+                if (!CanSaveLocked()) return;
                 dirty = false;
                 saving = true;
                 snapshot = SnapshotLocked();
@@ -271,13 +317,15 @@ namespace ScumMiniMap {
             string path = TrailPath;
             string directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            string temp = path + ".tmp";
-            File.WriteAllBytes(temp, payload);
-            if (File.Exists(path)) {
-                try { File.Replace(temp, path, null); }
-                catch { File.Copy(temp, path, true); File.Delete(temp); }
-            } else {
-                File.Move(temp, path);
+            // A private temp name per save, and no overwrite-copy fallback: a failed atomic
+            // replace keeps the old file intact and the save is retried later (dirty again).
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                File.WriteAllBytes(temp, payload);
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            } finally {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
             }
         }
 

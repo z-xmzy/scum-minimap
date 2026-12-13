@@ -64,9 +64,12 @@ namespace ScumMiniMap {
         internal const string BunkerAllFloorsView="*all";
         bool bunkerAllFloors=true;
         readonly Dictionary<string,Task<Tuple<BunkerFloor,BitmapSource>>> bunkerComposites=new Dictionary<string,Task<Tuple<BunkerFloor,BitmapSource>>>();
+        readonly Dictionary<string,DateTime> bunkerCompositeRetry=new Dictionary<string,DateTime>();
         Tuple<BunkerFloor,BitmapSource> BunkerAllFloors(string bunkerId) {
             Task<Tuple<BunkerFloor,BitmapSource>> task;
+            DateTime retry;
             if(!bunkerComposites.TryGetValue(bunkerId,out task)) {
+                if(bunkerCompositeRetry.TryGetValue(bunkerId,out retry)&&DateTime.UtcNow<retry)return null;
                 var views=bunkerLoad.Result.Views.Where(v=>v.BunkerId==bunkerId&&v.Level>0).ToArray();if(views.Length<2)return null;
                 if(bunkerComposites.Count>=2)bunkerComposites.Clear();
                 task=Task.Run(()=> {var composite=BunkerComposite.Layout(views);return Tuple.Create(composite,BunkerComposite.Paint(composite,LoadBunkerImage));});
@@ -74,8 +77,10 @@ namespace ScumMiniMap {
                 bunkerComposites.Add(bunkerId,task);
             }
             if(task.IsFaulted) {
-                // Fall back to one floor at a time; try again after leaving and re-entering.
-                if(bunkerImageError==null)Program.LogException("BunkerComposite",task.Exception.GetBaseException());
+                // Fall back to one floor at a time. The failure is logged once and the composite is
+                // built again after a pause (a floor image briefly locked by antivirus or an update).
+                Program.LogException("BunkerComposite",task.Exception.GetBaseException());
+                bunkerComposites.Remove(bunkerId);bunkerCompositeRetry[bunkerId]=DateTime.UtcNow.AddSeconds(30);
                 return null;
             }
             return task.Status==TaskStatus.RanToCompletion?task.Result:null;

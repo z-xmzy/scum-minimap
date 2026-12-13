@@ -113,7 +113,7 @@ namespace ScumMiniMap {
                     using(var stream=assembly.GetManifestResourceStream(name)) {
                         if(stream==null)continue;
                         string path=Path.Combine(folder,name);
-                        if(File.Exists(path)&&new FileInfo(path).Length==stream.Length)continue;
+                        if(VoicePacks.SameContent(path,stream))continue;
                         using(var file=File.Create(path))stream.CopyTo(file);
                     }
                 }

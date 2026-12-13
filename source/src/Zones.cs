@@ -1296,7 +1296,10 @@ namespace ScumMiniMap {
         public async Task ImportAutomatic(string file) {
             if(busy)return;
             string chosenLayer;
-            ImportMode mode = ShowImportDialog(file, GetSelectedLayer() ?? "Default", out chosenLayer);
+            // The layer confirmed in the dialog is the one replaced or appended to, even if another
+            // layer is picked while the screenshot is being read.
+            string confirmedLayer = GetSelectedLayer() ?? "Default";
+            ImportMode mode = ShowImportDialog(file, confirmedLayer, out chosenLayer);
             if(mode == ImportMode.Cancel) return;
 
             busy=true;
@@ -1437,7 +1440,7 @@ namespace ScumMiniMap {
                 List<MapZone> imported=ZoneStore.Load(output),sourceImported=ZoneStore.Load(sourceOutput);
                 if(imported.Count==0 || imported.Count!=sourceImported.Count)throw new IOException("No usable zone outlines returned.");
 
-                string targetLayerName = (mode == ImportMode.NewLayer) ? chosenLayer : (GetSelectedLayer() ?? "Default");
+                string targetLayerName = (mode == ImportMode.NewLayer) ? chosenLayer : confirmedLayer;
                 foreach(MapZone importedZone in imported) {
                     importedZone.Category = importedZone.IsFaction ? ZoneCategory.Faction : ZoneStore.Classify(importedZone);
                     if(importedZone.Category == ZoneCategory.Unknown) importedZone.Category = ZoneCategory.Custom;

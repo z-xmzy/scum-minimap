@@ -95,7 +95,7 @@ namespace ScumMiniMap {
 
         // nav-C learned-trail overlay: one byte per cell per level, 0 = untouched
         // (base asset array is never modified).  Low 6 bits are a cost multiplier
-        // in percent, 0x80 means "was blocked, learn-unsealed as open", 0x40 picks
+        // in steps of 2 % (6 bits cannot hold 80 % as a plain percent), 0x80 means "was blocked, learn-unsealed as open", 0x40 picks
         // paved (1) instead of open ground (4) for that unseal.
         sealed class TrailOverlay {
             internal byte[] Fine;
@@ -107,8 +107,9 @@ namespace ScumMiniMap {
         const byte TrailFlagUnblock = 0x80;
         const byte TrailFlagPaved = 0x40;
         const byte TrailCodeMask = 0x3F;
-        const byte TrailFactorOn = 55;   // learned 4 m cell: cost x 0.55
-        const byte TrailFactorNear = 80; // immediate 4 m ring: cost x 0.8
+        const byte TrailFactorOn = 28;   // learned 4 m cell: cost x 0.56
+        const byte TrailFactorNear = 40; // immediate 4 m ring: cost x 0.8
+        const double TrailFactorStep = 0.02;
         const int TrailUnblockMinVisits = 3;
         const int TrailUnblockMinDays = 2;
 
@@ -496,7 +497,7 @@ namespace ScumMiniMap {
             byte code = overlay[cell];
             if (code == 0) return 1.0;
             int factor = code & TrailCodeMask;
-            return factor == 0 ? 1.0 : factor * 0.01;
+            return factor == 0 ? 1.0 : factor * TrailFactorStep;
         }
 
         // Speed used by ETA / string-pull travel checks.  Quickest/Walking share
@@ -1292,7 +1293,7 @@ namespace ScumMiniMap {
                             if ((code & TrailFlagUnblock) != 0 && nextCost == CostBlocked)
                                 nextCost = (code & TrailFlagPaved) != 0 ? CostPaved : CostOpen;
                             int factor = code & TrailCodeMask;
-                            if (factor != 0) multiplier = factor * 0.01;
+                            if (factor != 0) multiplier = factor * TrailFactorStep;
                         }
                     }
                     if (!Passable(mode, nextCost)) continue;
@@ -1461,8 +1462,11 @@ namespace ScumMiniMap {
                 for (int i = 0; i < fineAllocBlocks.Count; i++) fineBlockBase[fineAllocBlocks.Items[i]] = -1;
                 fineAllocBlocks.Clear();
             }
-            for (int i = 0; i < guide.Count - 1; i++)
-                MarkBandSegment(fineBand, fineBandCells, fine.Width, fine.Height, guide[i], guide[i + 1], bufferCells);
+            // Stop marking as soon as the corridor is over budget: a wide band around a long
+            // guide otherwise rescans millions of cells per guide point before failing.
+            for (int i = 0; i < guide.Count - 1 && fineBandCells.Count <= MaxFineBandCells; i++)
+                MarkBandSegment(fineBand, fineBandCells, fine.Width, fine.Height, guide[i], guide[i + 1], bufferCells, MaxFineBandCells);
+            if (fineBandCells.Count > MaxFineBandCells) { DebugFineBandCells = fineBandCells.Count; return null; }
             if (guide.Count == 1)
                 MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, startX, startY, bufferCells);
             MarkMaskBox(fineBand, fineBandCells, fine.Width, fine.Height, startX, startY, bufferCells + 2);
@@ -1583,7 +1587,7 @@ namespace ScumMiniMap {
                             if ((code & TrailFlagUnblock) != 0 && nextCost == CostBlocked)
                                 nextCost = (code & TrailFlagPaved) != 0 ? CostPaved : CostOpen;
                             int factor = code & TrailCodeMask;
-                            if (factor != 0) multiplier = factor * 0.01;
+                            if (factor != 0) multiplier = factor * TrailFactorStep;
                         }
                     }
                     if (!Passable(mode, nextCost)) continue;
@@ -1653,13 +1657,13 @@ namespace ScumMiniMap {
             cells.Clear();
         }
 
-        static void MarkMaskBox(byte[] mask, CellList cells, int width, int height, int centerX, int centerY, int radius) {
+        static void MarkMaskBox(byte[] mask, CellList cells, int width, int height, int centerX, int centerY, int radius, int limit = int.MaxValue) {
             int x0 = centerX - radius, x1 = centerX + radius, y0 = centerY - radius, y1 = centerY + radius;
             if (x0 < 0) x0 = 0;
             if (y0 < 0) y0 = 0;
             if (x1 >= width) x1 = width - 1;
             if (y1 >= height) y1 = height - 1;
-            for (int y = y0; y <= y1; y++) {
+            for (int y = y0; y <= y1 && cells.Count <= limit; y++) {
                 int row = y * width;
                 for (int x = x0; x <= x1; x++) {
                     int cell = row + x;
@@ -1672,7 +1676,7 @@ namespace ScumMiniMap {
         }
 
         static void MarkBandSegment(byte[] mask, CellList cells, int width, int height,
-            PointF a, PointF b, int bufferCells) {
+            PointF a, PointF b, int bufferCells, int limit = int.MaxValue) {
             double ax = a.X * width, ay = a.Y * height;
             double bx = b.X * width, by = b.Y * height;
             double dx = bx - ax, dy = by - ay;
@@ -1684,10 +1688,10 @@ namespace ScumMiniMap {
             double stepX = steps == 0 ? 0 : dx / steps;
             double stepY = steps == 0 ? 0 : dy / steps;
             double x = ax, y = ay;
-            for (int s = 0; s <= steps; s++) {
+            for (int s = 0; s <= steps && cells.Count <= limit; s++) {
                 int cx = (int)Math.Floor(x);
                 int cy = (int)Math.Floor(y);
-                MarkMaskBox(mask, cells, width, height, cx, cy, bufferCells);
+                MarkMaskBox(mask, cells, width, height, cx, cy, bufferCells, limit);
                 x += stepX;
                 y += stepY;
             }
