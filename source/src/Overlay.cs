@@ -1079,6 +1079,13 @@ namespace ScumMiniMap {
         readonly Func<bool> inventoryOwnsInput;
         readonly PhysicalKeyTransitions transitions=new PhysicalKeyTransitions();
         readonly bool[] suppressedShortcuts=new bool[256];
+        // A swallowed key never reaches the async key state, so GetAsyncKeyState reports it
+        // up while it is still held. Trust our own edges until auto-repeat goes quiet.
+        readonly int[] suppressedSeen=new int[256];
+        const int SuppressedHoldMs=1500;
+        bool SuppressedHeld(int key) {
+            return key>=0 && key<suppressedShortcuts.Length && suppressedShortcuts[key] && unchecked(Environment.TickCount-suppressedSeen[key])<SuppressedHoldMs;
+        }
         IntPtr hook;
         IntPtr mouseHook;
         System.Windows.Forms.ApplicationContext mouseContext;
@@ -1217,9 +1224,9 @@ namespace ScumMiniMap {
         void ResyncKeyboard(bool focused) {
             focused=FocusStillMatches(focused,sampledGameWindow,Native.GetForegroundWindow());
             if(!Native.CopyInProgress && !Native.AdminInputInProgress) {
-                transitions.Resync(key => (Native.GetAsyncKeyState(key)&0x8000)!=0);
+                transitions.Resync(key => SuppressedHeld(key) || (Native.GetAsyncKeyState(key)&0x8000)!=0);
                 for(int key=0;key<suppressedShortcuts.Length;key++)
-                    if(suppressedShortcuts[key] && (Native.GetAsyncKeyState(key)&0x8000)==0) suppressedShortcuts[key]=false;
+                    if(suppressedShortcuts[key] && !SuppressedHeld(key) && (Native.GetAsyncKeyState(key)&0x8000)==0) suppressedShortcuts[key]=false;
             }
             // GetAsyncKeyState includes our injected copy key. The hook already
             // handles physical chat input during copying and ignores injected events.
@@ -1300,7 +1307,7 @@ namespace ScumMiniMap {
                 System.Threading.Interlocked.Increment(ref PhysicalInputRevision);
                 bool shortcutWasSuppressed=k>=0 && k<suppressedShortcuts.Length && suppressedShortcuts[k];
                 if(shortcutWasSuppressed) {
-                    if(!isDown) suppressedShortcuts[k]=false;
+                    if(!isDown) { suppressedShortcuts[k]=false;transitions.Update(k,false); } else suppressedSeen[k]=Environment.TickCount;
                     if(traceKey) Native.TraceInput("hook vk="+k+" scan="+eventScan+" flags="+key.flags+" message="+message.ToInt32()+
                         " source=physical decision=suppressed-held-edge fresh=not-observed chat="+(chatState!=null && chatState.Paused)+
                         " inventory=not-queried modifiers="+transitions.ShortcutModifiersDown(true)+" dispatch=False suppressed=True");
@@ -1358,7 +1365,7 @@ namespace ScumMiniMap {
                 if(dispatched) {
                     // App-only shortcuts consume both edges. The configured map key
                     // also belongs to SCUM: dispatch it here without swallowing it.
-                    if(appShortcut && k>=0 && k<suppressedShortcuts.Length) suppressedShortcuts[k]=true;
+                    if(appShortcut && k>=0 && k<suppressedShortcuts.Length) { suppressedShortcuts[k]=true;suppressedSeen[k]=Environment.TickCount; }
                     action(k,eventScan);
                 }
                 if(appShortcut) return new IntPtr(1);

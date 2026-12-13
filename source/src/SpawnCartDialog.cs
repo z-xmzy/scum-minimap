@@ -459,7 +459,7 @@ namespace ScumMiniMap {
             KeyDown+=(s,e)=> { if(e.Control && e.KeyCode==Keys.F && !sending) { search.Focus();search.SelectAll();e.Handled=true;e.SuppressKeyPress=true; } };
             FormClosing+=(s,e)=> { if(sending && e.CloseReason==CloseReason.UserClosing) { e.Cancel=true;status.Text=Localization.Get("SpawnCartCancelClose"); } };
             Shown+=(s,e)=>search.Focus();
-            try { kitDatabase.LoadCart(cart,cartPath); }catch(Exception ex) { status.Text=Localization.T("SpawnCartFileError",ex.Message); }
+            try { kitDatabase.LoadCart(cart,cartPath); }catch(Exception ex) { cartLoadError=ex.Message;status.Text=Localization.T("SpawnCartFileError",ex.Message); }
             FilterItems();RefreshCart();
             BindLabels(this);
             ApplyLanguageLayout();
@@ -648,11 +648,15 @@ namespace ScumMiniMap {
             }
         }
         void ClearCart() {
-            if(!FinishEdit() || cart.Entries.Count==0)return;
+            if(!FinishEdit() || cart.Entries.Count==0 && cartLoadError==null)return;
             if(RunDialogInteraction(()=>ThemedMessage.Show(this,Localization.Get("SpawnCartClearConfirm"),Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question))!=DialogResult.Yes)return;
-            cart.Clear();Persist();RefreshCart();
+            cartLoadError=null;cart.Clear();Persist();RefreshCart();
         }
+        // Set when the saved cart could not be read (for example an item a newer catalog
+        // dropped). Saving would replace it wholesale, so only an explicit Clear may do that.
+        string cartLoadError;
         bool Persist() {
+            if(cartLoadError!=null) { cart.Clear();status.Text=Localization.T("SpawnCartFileError",cartLoadError);return false; }
             try { kitDatabase.SaveCart(cart);return true; }catch(Exception ex) { status.Text=Localization.T("SpawnCartFileError",ex.Message);return false; }
         }
         void RefreshCart() {
@@ -665,7 +669,7 @@ namespace ScumMiniMap {
         }
         void RefreshPreview() {
             preview.Text=string.Join(Environment.NewLine,cart.BuildCommands());summary.Text=Localization.T("SpawnCartSummary",cart.Entries.Count,cart.TotalQuantity);
-            submit.Enabled=clear.Enabled=save.Enabled=cart.Entries.Count>0 && !sending;remove.Enabled=!sending && grid.SelectedRows.Count>0;
+            submit.Enabled=save.Enabled=cart.Entries.Count>0 && !sending;clear.Enabled=(cart.Entries.Count>0 || cartLoadError!=null) && !sending;remove.Enabled=!sending && grid.SelectedRows.Count>0;
             editModifiers.Enabled=!sending && grid.SelectedRows.Count>0;
         }
         void SaveKit() {

@@ -342,15 +342,28 @@ namespace ScumMiniMap {
             try {
                 var stream=link.Stream;
                 while(!stopped) {
-                    var publication=Decode(ReadNetworkFrame(stream));if(publication==null)continue;
+                    var frame=ReadNetworkFrame(stream);Publication publication;
+                    // The frame boundary is intact, so one packet this version cannot parse
+                    // (a newer member, a bad marker) is skipped instead of ending the connection
+                    // and blocking reconnection for good. The host still drops such a member.
+                    try { publication=Decode(frame); }
+                    catch(InvalidDataException) { if(host)throw;continue; }
+                    catch(FormatException) { if(host)throw;continue; }
+                    catch(ArgumentException) { if(host)throw;continue; }
+                    if(publication==null)continue;
                     lock(gate) {
                         if(stopped)return;
                         if(host) { if(publication.Id==id||(link.Id!=null&&link.Id!=publication.Id)||links.Any(other=>other!=link&&other.Id==publication.Id))throw new InvalidDataException();link.Id=publication.Id; }
                         if(publication.Id==id)continue;
                         long previous;if(link.Sequences.TryGetValue(publication.Id,out previous)&&previous>=publication.Sequence)continue;
-                        if(link.Sequences.Count>=128&&!link.Sequences.ContainsKey(publication.Id))throw new InvalidDataException();
+                        if(link.Sequences.Count>=128&&!link.Sequences.ContainsKey(publication.Id)) {
+                            if(host)throw new InvalidDataException();
+                            // Members who left long ago: forget their counters to make room.
+                            foreach(string stale in link.Sequences.Keys.Where(known=>!publications.ContainsKey(known)).ToList())link.Sequences.Remove(stale);
+                            if(link.Sequences.Count>=128)continue;
+                        }
                         link.Sequences[publication.Id]=publication.Sequence;
-                        if(publications.Count>=32&&!publications.ContainsKey(publication.Id))throw new InvalidDataException();
+                        if(publications.Count>=32&&!publications.ContainsKey(publication.Id)) { if(host)throw new InvalidDataException();continue; }
                         if(publication.Markers==null) { Publication previousPublication;publication.Markers=publications.TryGetValue(publication.Id,out previousPublication)?previousPublication.Markers:new SharedMapMarker[0]; }
                         publications[publication.Id]=publication;ready=true;
                         if(publication.Peer.Position!=null)lastKnown[publication.Id]=new PrivatePositions.Peer { Position=publication.Peer.Position,Updated=publication.Peer.Updated };

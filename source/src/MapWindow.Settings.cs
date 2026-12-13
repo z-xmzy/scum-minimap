@@ -258,15 +258,15 @@ namespace ScumMiniMap {
 
 
 
-                try { lines=File.ReadAllLines(settingsPath); }
-
-
-
-                catch(IOException) { return; }
-
-
-
-                catch(UnauthorizedAccessException) { return; }
+                lines=null;
+                // Antivirus or a sync tool can hold the file for a moment. Retry, and if it
+                // stays unreadable keep a copy so the first save does not erase it.
+                for(int attempt=0;lines==null && attempt<4;attempt++) {
+                    try { lines=File.ReadAllLines(settingsPath); }
+                    catch(IOException) { if(attempt<3)System.Threading.Thread.Sleep(150); }
+                    catch(UnauthorizedAccessException) { if(attempt<3)System.Threading.Thread.Sleep(150); }
+                }
+                if(lines==null) { settingsUnreadable=File.Exists(settingsPath);return; }
                 try { string versionFile=settingsPath+".version"; updateResetPending=!File.Exists(versionFile) || File.ReadAllText(versionFile).Trim()!=VersionString; } catch { updateResetPending=true; }
 
 
@@ -538,6 +538,7 @@ namespace ScumMiniMap {
 
 
 
+        bool settingsUnreadable;
         bool SaveSettings() {
 
 
@@ -547,6 +548,11 @@ namespace ScumMiniMap {
 
 
             saveAfter=DateTime.MaxValue;
+            if(settingsUnreadable) {
+                try { File.Copy(settingsPath,settingsPath+".unreadable-"+DateTime.Now.ToString("yyyyMMdd-HHmmss",CultureInfo.InvariantCulture),false);settingsUnreadable=false; }
+                catch(FileNotFoundException) { settingsUnreadable=false; }
+                catch(Exception) { note=Localization.Get("NoteSettingsSaveFail");return false; }
+            }
             Rectangle minimapBounds=overlay!=null?overlay.MinimapBounds:new Rectangle(savedLeft,savedTop,savedWidth,savedHeight);
 
 

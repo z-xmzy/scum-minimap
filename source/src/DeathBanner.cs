@@ -398,12 +398,14 @@ namespace ScumMiniMap {
         }
         internal static bool? CaptureDeathBanner(IntPtr gameWindow,out string diagnostic) {
             diagnostic="capture-unavailable";
-            WindowRect rect;
-            if(gameWindow==IntPtr.Zero || GetForegroundWindow()!=gameWindow || !IsGameWindow(gameWindow) || !GetWindowRect(gameWindow,out rect)) return null;
-            int width=rect.Right-rect.Left,height=rect.Bottom-rect.Top;
+            Rectangle client;
+            // Use the client area: a maximized windowed game has an invisible frame
+            // that puts GetWindowRect's top at -8, outside the virtual screen.
+            if(gameWindow==IntPtr.Zero || GetForegroundWindow()!=gameWindow || !TryGameClientBounds(gameWindow,out client)) return null;
+            int width=client.Width,height=client.Height;
             if(width<640 || height<360 || width>16384 || height>8640) return null;
             // Include the respawn choices beneath the heading, but exclude screen edges.
-            Rectangle region=new Rectangle(rect.Left+width/10,rect.Top,width*8/10,height*8/10);
+            Rectangle region=new Rectangle(client.Left+width/10,client.Top,width*8/10,height*8/10);
             if(!SystemInformation.VirtualScreen.Contains(region) || (long)region.Width*region.Height>24L*1024*1024) return null;
             try {
                 using(var image=new Bitmap(region.Width,region.Height)) {

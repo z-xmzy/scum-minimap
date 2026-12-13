@@ -243,7 +243,7 @@ namespace ScumMiniMap {
         readonly DispatcherTimer timer;
         readonly Dictionary<string,ushort[]> originals=new Dictionary<string,ushort[]>(StringComparer.OrdinalIgnoreCase);
         string appliedDevice,lastGameDevice;ushort[] appliedRamp;string appliedKey;
-        int appliedSaturation=100;long nextVerify;
+        int appliedSaturation=100;int nextVerify;
         Process watchdog;bool disposed;
         // Only touch the disk when a restore file may exist: Sync calls RestoreAll
         // four times a second while the filter is off or SCUM is not in front.
@@ -305,9 +305,9 @@ namespace ScumMiniMap {
                 original=GammaDevice.Get(device);if(original==null) { State=Status.Failed;return; }
                 originals[device]=original;PersistOriginals();EnsureWatchdog();appliedKey=null;
             }
-            long now=Environment.TickCount;
-            if(appliedRamp!=null&&appliedDevice==device&&now>=nextVerify) {
-                nextVerify=now+2000;
+            int now=Environment.TickCount;
+            if(appliedRamp!=null&&appliedDevice==device&&unchecked(now-nextVerify)>=0) {
+                nextVerify=unchecked(now+2000);
                 // Something else (the game, Night Light, a driver panel) replaced the
                 // ramp. Treat theirs as the new base and lay ours on top again.
                 var live=GammaDevice.Get(device);
@@ -324,7 +324,7 @@ namespace ScumMiniMap {
                 Strength=best==null?0:low;appliedRamp=best;
                 if(best==null) { GammaDevice.Set(device,original);State=Status.Failed;appliedDevice=device;appliedKey=key;return; }
             }
-            appliedDevice=device;appliedKey=key;nextVerify=now+2000;
+            appliedDevice=device;appliedKey=key;nextVerify=unchecked(now+2000);
             State=Strength>=0.999?Status.Active:Status.Limited;
         }
         void ApplySaturation(int saturation) {
@@ -357,9 +357,17 @@ namespace ScumMiniMap {
         }
 
         void RestoreAll() {
-            foreach(var pair in originals)GammaDevice.Set(pair.Key,pair.Value);
-            originals.Clear();appliedDevice=null;appliedRamp=null;appliedKey=null;Strength=0;
-            if(restoreFilePending)try { if(File.Exists(restorePath))File.Delete(restorePath);restoreFilePending=false; }catch(Exception error) { Program.LogException("ScreenFilterRestoreDelete",error); }
+            // Keep a display's saved ramp (and the restore file) until Windows accepts it:
+            // dropping it would make the filtered ramp the next "original".
+            var failed=new List<string>();
+            foreach(var pair in originals)if(!GammaDevice.Set(pair.Key,pair.Value))failed.Add(pair.Key);
+            if(failed.Count>0) {
+                bool removed=false;
+                foreach(string device in originals.Keys.ToArray())if(!failed.Contains(device)) { originals.Remove(device);removed=true; }
+                if(removed)PersistOriginals();
+            } else originals.Clear();
+            appliedDevice=null;appliedRamp=null;appliedKey=null;Strength=0;
+            if(failed.Count==0&&restoreFilePending)try { if(File.Exists(restorePath))File.Delete(restorePath);restoreFilePending=false; }catch(Exception error) { Program.LogException("ScreenFilterRestoreDelete",error); }
             if(appliedSaturation!=100) { Magnification.SetMatrix(ScreenFilterMath.SaturationMatrix(100));appliedSaturation=100; }
         }
         static void EmergencyRestore() {

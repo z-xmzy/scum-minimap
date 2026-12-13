@@ -250,6 +250,14 @@ namespace ScumMiniMap {
             };
             return TryMirror(relative,read,CancellationToken.None)??read(new Uri("https://github.com/"+repository+"/releases/download/"+relative));
         }
+        // Second try for a range whose contents failed verification: skip the mirror.
+        public void FetchRangeFromOrigin(string version,long offset,long length,Stream output,Action<long> received,System.Threading.CancellationToken cancel) {
+            cancel.ThrowIfCancellationRequested();
+            PinnedVersion(version);
+            if(UseMirror)RecordMirrorFailure(new InvalidDataException("Mirror range failed verification."));
+            (RangeTransport??RangeBounded)(PackUri(version),offset,length,output,received,cancel);
+            cancel.ThrowIfCancellationRequested();
+        }
         public Uri PackUri(string version) { return new Uri("https://github.com/"+repository+"/releases/download/v"+version+"/files.pack"); }
         // Test seam for range downloads.
         internal Action<Uri,long,long,Stream,Action<long>,System.Threading.CancellationToken> RangeTransport=null;

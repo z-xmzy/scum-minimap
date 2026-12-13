@@ -106,7 +106,14 @@ namespace ScumMiniMap {
                 } else {
                     var service=new UpdateService(UpdateService.Repository,Path.Combine(Program.UserDataDirectory,"updates"),null);
                     var release=service.CheckVersion(version.ToString(3));
-                    manifest="schema=1\nversion="+release.VersionText+"\nsha256="+release.Sha256+"\n";
+                    if(!string.IsNullOrEmpty(release.Sha256))manifest="schema=1\nversion="+release.VersionText+"\nsha256="+release.Sha256+"\n";
+                    else {
+                        // Installer releases (schema 3) publish no hash for the bare exe. This exe is
+                        // already running elevated, so hand over its own hash and version.
+                        string ownHash;using(var sha=System.Security.Cryptography.SHA256.Create())using(var stream=File.OpenRead(source))
+                            ownHash=BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
+                        manifest="schema=1\nversion="+version.ToString(3)+"\nsha256="+ownHash+"\n";
+                    }
                 }
                 string status=Path.Combine(Program.UserDataDirectory,"update-result.txt");
                 UpdateBootstrap.Install(source,manifest,target,status);

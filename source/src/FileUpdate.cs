@@ -136,7 +136,8 @@ namespace ScumMiniMap {
 
         // fetchRange(offset,length,output,received,cancel) writes exactly that byte range of files.pack to output,
         // calling received(bytesSoFar) as data arrives.
-        public static void Download(FileUpdatePlan plan,string staging,Action<long,long,Stream,Action<long>,CancellationToken> fetchRange,Action<long,long> progress,CancellationToken cancel) {
+        public static void Download(FileUpdatePlan plan,string staging,Action<long,long,Stream,Action<long>,CancellationToken> fetchRange,Action<long,long> progress,CancellationToken cancel,
+            Action<long,long,Stream,Action<long>,CancellationToken> retryRange=null) {
             Directory.CreateDirectory(staging);
             long total=0,done=0;
             var groups=Ranges(plan.Needed,1<<20,64L<<20);
@@ -148,8 +149,12 @@ namespace ScumMiniMap {
                     long start=group[0].Offset,end=0;
                     foreach(var e in group)end=Math.Max(end,e.Offset+e.Length);
                     long before=done;
+                    // A range that arrives intact but fails its checksums (a stale or damaged mirror
+                    // copy) is fetched once more from the origin before the update gives up.
+                    for(int attempt=0;;attempt++)try {
+                    var source=attempt==0?fetchRange:retryRange;
                     using(var block=new FileStream(rangeFile,FileMode.Create,FileAccess.ReadWrite,FileShare.None,1<<16)) {
-                        fetchRange(start,end-start,block,received=> { if(progress!=null)progress(before+received,total); },cancel);
+                        source(start,end-start,block,received=> { if(progress!=null)progress(before+received,total); },cancel);
                         if(block.Length!=end-start)throw new InvalidDataException("The update server returned an incomplete range.");
                         foreach(var entry in group) {
                             cancel.ThrowIfCancellationRequested();
@@ -170,6 +175,8 @@ namespace ScumMiniMap {
                                 throw new InvalidDataException("Update checksum mismatch: "+entry.Path);
                         }
                     }
+                    break;
+                    } catch(InvalidDataException) { if(attempt>0||retryRange==null)throw;cancel.ThrowIfCancellationRequested(); }
                     done+=end-start;
                     if(progress!=null)progress(done,total);
                 }
@@ -241,11 +248,15 @@ namespace ScumMiniMap {
         public static void RunApply(string requestPath) {
             Request request=null;string message;
             var backups=new List<KeyValuePair<string,string>>();var created=new List<string>();
+            FileStream applying=null;string stagingFolder=null;
             try {
                 request=Request.Decode(File.ReadAllText(Path.GetFullPath(requestPath),Encoding.UTF8));
                 string root=Path.GetFullPath(request.Root),staging=Path.GetFullPath(request.Staging);
                 if(!string.Equals(Path.GetDirectoryName(staging),Path.Combine(root,StagingFolder),StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Unexpected staging folder.");
+                stagingFolder=staging;
+                // Held open while files move: a MiniMap started meanwhile must not clean up this folder.
+                applying=new FileStream(Path.Combine(staging,ApplyingLock),FileMode.Create,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
                 WaitForExit(request.ProcessId,request.StartTicks,20000);
                 StopProcessesUnder(root);
                 string backupRoot=Path.Combine(staging,"backup");
@@ -263,13 +274,20 @@ namespace ScumMiniMap {
                 message="Update installed successfully. SCUM MiniMap v"+request.Version;
             } catch(Exception ex) {
                 // Roll back in reverse order so the previous version starts again.
+                bool restored=true;
                 for(int i=backups.Count-1;i>=0;i--)try {
                     if(File.Exists(backups[i].Value))File.Delete(backups[i].Value);
                     File.Move(backups[i].Key,backups[i].Value);
-                } catch {}
+                } catch { restored=false; }
                 foreach(string path in created)try { File.Delete(path); } catch {}
-                message="Update failed; the previous version was restored. "+ex.Message;
+                if(restored)message="Update failed; the previous version was restored. "+ex.Message;
+                else {
+                    // Keep the backup: startup cleanup would otherwise delete the only copy.
+                    try { if(stagingFolder!=null)File.WriteAllText(Path.Combine(stagingFolder,KeepMarker),ex.ToString()); } catch {}
+                    message="Update failed and some files could not be restored. Please reinstall SCUM MiniMap. "+ex.Message;
+                }
             }
+            if(applying!=null)try { applying.Dispose(); } catch {}
             if(request!=null) {
                 try { if(!string.IsNullOrEmpty(request.ResultPath)) { Directory.CreateDirectory(Path.GetDirectoryName(request.ResultPath));File.WriteAllText(request.ResultPath,message); } } catch {}
                 try {
@@ -356,11 +374,23 @@ namespace ScumMiniMap {
             } catch {}
         }
 
-        // Called at startup: removes staging left by a finished or abandoned update.
+        const string ApplyingLock="applying.lock",KeepMarker="rollback-incomplete.txt";
+        // Called at startup: removes staging left by a finished or abandoned update. Skips an
+        // update still being applied and the backup of one whose rollback did not finish.
         public static void CleanupStaging(string executable) {
             try {
                 string folder=Path.Combine(InstallRoot(executable),StagingFolder);
-                if(Directory.Exists(folder))Directory.Delete(folder,true);
+                if(!Directory.Exists(folder))return;
+                foreach(string update in Directory.GetDirectories(folder)) {
+                    try {
+                        if(File.Exists(Path.Combine(update,KeepMarker)))continue;
+                        string lockPath=Path.Combine(update,ApplyingLock);
+                        if(File.Exists(lockPath)) { File.Delete(lockPath);if(File.Exists(lockPath))continue; }
+                        Directory.Delete(update,true);
+                    } catch {}
+                }
+                foreach(string file in Directory.GetFiles(folder))try { File.Delete(file); } catch {}
+                try { if(Directory.GetFileSystemEntries(folder).Length==0)Directory.Delete(folder); } catch {}
             } catch {}
         }
     }

@@ -37,10 +37,12 @@ AppComments=基于 Mike-Rafone-SCUM/MiniMap 改编（{#UpstreamUrl}）
 VersionInfoVersion={#AppVersion}.0
 VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription={#AppName} 安装程序
-DefaultDirName={localappdata}\Programs\SCUM-MiniMap
 #ifdef TestInstall
+; Its own folder: a test install must not overwrite the real installation's files.
+DefaultDirName={localappdata}\Programs\SCUM-MiniMap-Test
 DefaultGroupName={#AppName} 测试
 #else
+DefaultDirName={localappdata}\Programs\SCUM-MiniMap
 DefaultGroupName={#AppName}
 #endif
 DisableProgramGroupPage=yes
@@ -113,7 +115,11 @@ Name: "{group}\使用说明"; Filename: "{app}\使用说明.md"
 Name: "{group}\许可与出处"; Filename: "{app}\许可与出处.txt"
 Name: "{group}\{cm:Upstream}"; Filename: "{#UpstreamUrl}"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
+#ifdef TestInstall
+Name: "{autodesktop}\{#AppName} 测试"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Tasks: desktopicon
+#else
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Tasks: desktopicon
+#endif
 
 [Run]
 ; Also runs after a silent in-app update (no skipifsilent), so MiniMap comes back by itself.
