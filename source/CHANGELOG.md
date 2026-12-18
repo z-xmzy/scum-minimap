@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.2] - 2026-12-18
+
+两处修复。Two fixes.
+
+- 老用户从大地图右侧的 ? 打开首次使用指南时，不再被第 1 页卡住：「下一步」和左侧各步都能直接点，底部是「关闭」，关闭不改任何设置。Existing players who open the first-run guide from ? on the big map are no longer held on page 1: Next and every step on the left work straight away, and the footer shows Close, which changes no settings.
+- 在放大状态下关掉再打开大地图，侧边栏保持收起，不再挡住地图；缩回 1 倍才展开，自己手动展开的会记住。Reopening the big map while zoomed in keeps the side bar folded so it no longer covers the map; it unfolds when you zoom back out to 1×, and a side bar you unfolded yourself stays open.
+
 ## [2.9.1] - 2026-12-18
 
 首次使用指南重做。The first-run guide has been rebuilt.

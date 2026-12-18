@@ -73,6 +73,7 @@ class OnboardingHudTests {
             var s=Open("finish");StartNew(s,"Finish");
             Await(()=>(bool)Get(s.Engine,"WpfCopyKeyLearningActive"),"page 1 listens for the key");
             Check((bool)Get(s.Engine,"CopyLearningHoldsTracking"),"A new player's automatic copy waits on page 1 until the key is known");
+            Check(!s.Find("setup-next").IsEnabled&&!s.Find("onb2-rail-1").IsEnabled&&s.Find("onb2-close")==null,"A new player's page 1 stays gated until the green light");
             s.Ready();
             for(int i=0;i<6;i++)s.Click("setup-next");
             s.Click("setup-next");
@@ -124,7 +125,23 @@ class OnboardingHudTests {
             Check(s.Guide!=null&&!s.CardShown,"Opening the guide again keeps the minimap");
             Await(()=>(bool)Get(s.Engine,"WpfCopyKeyLearningActive"),"page 1 listens for the key");
             Check(!(bool)Get(s.Engine,"CopyLearningHoldsTracking"),"An existing player's automatic copy keeps running while page 1 is open");ExpectMap(s,"The minimap stays while an existing player reads the guide");
-            s.Guide.Close();Pump(5);ExpectMap(s,"The minimap stays after an existing player closes the guide");s.Dispose();
+            string savedSettings=File.ReadAllText(Path.Combine(s.Profile,"settings.ini"));
+            var reopened=Get(s.Runtime,"guideStart");Check(!(bool)reopened.GetType().GetField("Ready",Flags).GetValue(reopened),"The existing player has no position yet (not in a sandbox or server)");
+            Await(()=>s.Find("setup-next")!=null&&s.Find("setup-next").IsEnabled,"an existing player's Next works without the green light");
+            Check(s.Find("setup-next").IsEnabled&&s.Find("onb2-finish-first").Visibility!=Visibility.Visible&&s.Find("onb2-skip").Visibility!=Visibility.Visible,"An existing player can leave page 1 without going through it again");
+            bool railOpen=true;for(int i=0;i<7;i++)railOpen&=s.Find("onb2-rail-"+i)!=null&&s.Find("onb2-rail-"+i).IsEnabled;
+            Check(railOpen,"Every step on the left is open to an existing player");
+            s.Click("onb2-rail-4");
+            Check(s.Find("onb2-squad-create")!=null||s.Find("setup-private-positions")!=null,"An existing player jumps straight to page 5");
+            Check(s.Find("onb2-close")!=null&&s.Find("onb2-skip-tour")==null,"An existing player sees Close instead of Skip the tour");
+            s.Click("setup-back");s.Click("onb2-rail-0");s.Click("setup-next");
+            Check(s.Find("onb2-squad-create")==null&&s.Find("setup-preview")!=null,"Next on page 1 goes to page 2 for an existing player");
+            s.Click("onb2-close");
+            Check(s.Guide==null&&!s.Needs,"Close shuts the guide for an existing player");
+            Check(File.ReadAllText(Path.Combine(s.Profile,"settings.ini"))==savedSettings,"Closing the guide changes no settings");
+            ExpectMap(s,"The minimap stays after an existing player closes the guide");s.Dispose();
+            s=Open("existing-x","Welcomed=True\nWpfDefaultsRevision=1\n");Call(s.Runtime,"ShowSetupWindow",true);Pump(5);
+            s.Guide.Close();Pump(5);Check(s.Guide==null,"An existing player can close the guide window itself");ExpectMap(s,"The minimap stays after the window is closed");s.Dispose();
 
             // 7. The player hid the overlay with the show/hide key during the guide.
             s=Open("hidden");StartNew(s,"Hidden");s.Ready();

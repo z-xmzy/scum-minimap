@@ -3604,7 +3604,9 @@ StyleFollow();
             var start=guideStart=new GuideStartState();
             // Opening the guide again later: a working position already counts as the green light.
             start.Ready=!engine.WpfNeedsOnboarding&&engine.WpfSnapshot(false).Position!=null;
-            Func<bool> firstDone=()=>start.Ready||start.Skipped||initial>0;
+            // A player who already finished the guide browses it freely: no gate, every page open, closable.
+            bool existing=!engine.WpfNeedsOnboarding;
+            Func<bool> firstDone=()=>existing||start.Ready||start.Skipped||initial>0;
             Action poll=null;
             bool learning=false;
             Action syncLearning=()=> {
@@ -3624,6 +3626,8 @@ StyleFollow();
                 window.Close();
                 if(newPlayer)ShowMinimapAfterGuide();
             };
+            // Existing players just close the guide; nothing is saved or changed.
+            Func<Button> closeGuide=()=> { var close=WpfKit.Quiet(Localization.Get("Close"),()=>window.Close());close.Tag="onb2-close";close.Margin=new Thickness(0,0,12,0);DockPanel.SetDock(close,Dock.Right);return close; };
             Func<UIElement,Border> card=inner=>new Border { Child=inner,Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(t.Uppercase?0:Math.Min(12,t.ControlRadius)),Padding=new Thickness(20,18,20,18),Margin=new Thickness(0,6,0,6) };
             // Page 1 card: a big number, one sentence and what goes with it.
             Func<int,string,UIElement[],Border> stepCard=(number,instruction,details)=> {
@@ -3663,8 +3667,8 @@ StyleFollow();
                 visited=Math.Max(visited,step);double marker=t.Tabs==WpfTabStyle.Rail?22:26;
                 Func<int,string> stageTitle=index=> { string name="Onb2Stage"+(index+1);return Localization.Get(name); };
                 for(int i=0;i<GuidePages;i++) {
-                    int index=i;Action navigate=()=> { if(drawing!=pageGeneration||index>visited||(index>0&&!firstDone()))return;step=index;draw(); };
-                    var button=WpfKit.Step(i+1,stageTitle(i),i==step,i<step||(i!=step&&i<visited),navigate);button.IsEnabled=i<=visited&&(i==0||firstDone());button.Tag="onb2-rail-"+i;steps.Children.Add(button);
+                    int index=i;Action navigate=()=> { if(drawing!=pageGeneration||(!existing&&(index>visited||(index>0&&!firstDone()))))return;step=index;draw(); };
+                    var button=WpfKit.Step(i+1,stageTitle(i),i==step,i<step||(i!=step&&i<visited),navigate);button.IsEnabled=existing||(i<=visited&&(i==0||firstDone()));button.Tag="onb2-rail-"+i;steps.Children.Add(button);
                     if(i<GuidePages-1)steps.Children.Add(new Border { Width=1.5,Height=10,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(10+marker/2-.75,0,0,2),Background=i<visited?WpfFieldTheme.Accent:WpfFieldTheme.Line2 });
                 }
                 head.Children.Add(WpfKit.Label(Localization.T("WizardStepIndicator",step+1,GuidePages)));head.Children.Add(WpfKit.Title(stageTitle(step),28));
@@ -3708,15 +3712,16 @@ StyleFollow();
                         else {
                             string blocker=engine.WpfGuideBlocker();var lines=new List<string>();
                             if(blocker=="chat")lines.Add(Localization.Get("Onb2CloseChat"));else if(blocker=="focus")lines.Add(Localization.Get("Onb2BackToGame"));else if(blocker=="game")lines.Add(Localization.Get("Onb2HudStartGame"));
-                            if(waited>=GuideHintSeconds)lines.Add(Localization.Get("Onb2PressAgain"));
+                            if(waited>=GuideHintSeconds&&!existing)lines.Add(Localization.Get("Onb2PressAgain"));
                             reason.Text=string.Join("  ",lines);
                         }
-                        if(next!=null)next.IsEnabled=start.Ready||start.Skipped;
-                        waiting.Visibility=start.Ready||waited>=GuideSkipSeconds?Visibility.Collapsed:Visibility.Visible;
-                        skip.Visibility=!start.Ready&&waited>=GuideSkipSeconds?Visibility.Visible:Visibility.Collapsed;
+                        if(next!=null)next.IsEnabled=existing||start.Ready||start.Skipped;
+                        waiting.Visibility=existing||start.Ready||waited>=GuideSkipSeconds?Visibility.Collapsed:Visibility.Visible;
+                        skip.Visibility=!existing&&!start.Ready&&waited>=GuideSkipSeconds?Visibility.Visible:Visibility.Collapsed;
                     };
-                    next=WpfKit.Primary(WpfKit.Plain(Localization.Get("WizardBtnNext")),()=> { if(drawing!=pageGeneration||!(start.Ready||start.Skipped))return;step=1;draw(); });
+                    next=WpfKit.Primary(WpfKit.Plain(Localization.Get("WizardBtnNext")),()=> { if(drawing!=pageGeneration||!(existing||start.Ready||start.Skipped))return;step=1;draw(); });
                     next.Tag="setup-next";next.MinWidth=140;DockPanel.SetDock(next,Dock.Right);footer.Children.Add(next);footer.Children.Add(waiting);footer.Children.Add(skip);
+                    if(existing)footer.Children.Add(closeGuide());
                     poll();
                 } else {
                     var lines=new StackPanel();
@@ -3780,7 +3785,8 @@ StyleFollow();
                     bool last=step==GuidePages-1;
                     next=WpfKit.Primary(WpfKit.Plain(Localization.Get(last?"Onb2Play":"WizardBtnNext")),()=> { if(drawing!=pageGeneration)return;if(last)finish();else { step++;draw(); } },last?"check":null);
                     next.Tag="setup-next";next.MinWidth=140;DockPanel.SetDock(next,Dock.Right);footer.Children.Add(next);
-                    if(!last) { var skipTour=WpfKit.Quiet(Localization.Get("Onb2SkipTour"),()=> { if(drawing==pageGeneration)finish(); });skipTour.Tag="onb2-skip-tour";skipTour.Margin=new Thickness(0,0,12,0);DockPanel.SetDock(skipTour,Dock.Right);footer.Children.Add(skipTour); }
+                    if(!last&&existing)footer.Children.Add(closeGuide());
+                    else if(!last) { var skipTour=WpfKit.Quiet(Localization.Get("Onb2SkipTour"),()=> { if(drawing==pageGeneration)finish(); });skipTour.Tag="onb2-skip-tour";skipTour.Margin=new Thickness(0,0,12,0);DockPanel.SetDock(skipTour,Dock.Right);footer.Children.Add(skipTour); }
                 }
                 var back=WpfKit.Quiet(WpfKit.Plain(Localization.Get("WizardBtnPrev")),()=> { if(drawing==pageGeneration&&step>0) { step--;draw(); } },"chevron-left");back.Tag="setup-back";back.Visibility=step>0?Visibility.Visible:Visibility.Hidden;DockPanel.SetDock(back,Dock.Left);footer.Children.Add(back);
                 syncLearning();RefreshSetupPreview();

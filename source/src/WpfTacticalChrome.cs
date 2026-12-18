@@ -618,14 +618,12 @@ namespace ScumMiniMap {
             grid.SizeChanged+=(sender,e)=>arrange();
             syncMapChrome=(native,opening)=> {
                 if(!opening && gameMap==native)return;
-                // The floating panel covers part of the enlarged software map, so zooming in from the game's own
-                // map folds it to its icon rail; the rail or a page icon opens it again. Opening the big map, or
-                // going back to the game's map where the panel sits in the gutter, shows an automatically
-                // folded panel again.
+                // Switching from the game's map to a zoomed view or bunker folds the floating panel
+                // to its icon rail, even on reopen. Reopening in that view preserves a manual expansion.
+                // Restore an auto-folded panel only when returning to the game's map.
                 if(floating) {
-                    if(opening) { if(autoFolded) { sidebarOpen=true;autoFolded=false; } }
-                    else if(gameMap==true&&!native&&sidebarOpen) { sidebarOpen=false;autoFolded=true; }
-                    else if(gameMap==false&&native&&autoFolded) { sidebarOpen=true;autoFolded=false; }
+                    if(gameMap==true&&!native&&sidebarOpen) { sidebarOpen=false;autoFolded=true; }
+                    else if(native&&autoFolded) { sidebarOpen=true;autoFolded=false; }
                 }
                 gameMap=native;arrange();
             };
