@@ -74,15 +74,15 @@ using System.Drawing.Drawing2D;
 
 
 
-[assembly: AssemblyVersion("2.9.1.0")]
+[assembly: AssemblyVersion("2.9.2.0")]
 
 
 
-[assembly: AssemblyFileVersion("2.9.1.0")]
+[assembly: AssemblyFileVersion("2.9.2.0")]
 
 
 
-[assembly: AssemblyInformationalVersion("2.9.1-local-map")]
+[assembly: AssemblyInformationalVersion("2.9.2-local-map")]
 
 
 
@@ -1743,7 +1743,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.9.1";
+        public const string VersionString = "2.9.2";
 
 
 
