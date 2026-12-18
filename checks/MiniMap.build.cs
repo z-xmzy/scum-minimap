@@ -74,15 +74,15 @@ using System.Drawing.Drawing2D;
 
 
 
-[assembly: AssemblyVersion("2.9.0.0")]
+[assembly: AssemblyVersion("2.9.1.0")]
 
 
 
-[assembly: AssemblyFileVersion("2.9.0.0")]
+[assembly: AssemblyFileVersion("2.9.1.0")]
 
 
 
-[assembly: AssemblyInformationalVersion("2.9.0-local-map")]
+[assembly: AssemblyInformationalVersion("2.9.1-local-map")]
 
 
 
@@ -1743,7 +1743,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.9.0";
+        public const string VersionString = "2.9.1";
 
 
 
@@ -6155,9 +6155,11 @@ namespace ScumMiniMap {
                     if(Native.InputTraceActive && pending) Native.TraceInput("copy clipboard changed parsed="+(p!=null));
                     sequence=current;
                     if(p!=null) {
+                        bool copiedByHand=!pending && now>lateResponseUntil;
+                        if(copyKeyLearning) LearnCopyKey(copiedByHand,now);
                         // Coordinates the player copied by hand are theirs to paste: take a fresh
                         // snapshot next time instead of restoring older clipboard content over them.
-                        if(!pending && now>lateResponseUntil) clipboardSnapshotReady=false;
+                        if(copiedByHand) clipboardSnapshotReady=false;
                         lateResponseUntil=DateTime.MinValue;
                         Accept(text); failures=0;
                         if(pending) { responses++; note=Localization.Get("NoteCoordReceived"); }
@@ -6189,7 +6191,7 @@ namespace ScumMiniMap {
                     else if(!gameFocused) note=Localization.Get("NoteWaitingForeground");
                     else if(Native.KeysBusy(scumCopyModifierKey,scumCopyKey,fullMapActive)) note=Localization.Get("NoteWaitingUserKeys");
                 }
-                if(TrackingEnabled && keys.Available && !panelOpening && !SettingsVisible && !searchOpen && !chat.Paused && !inventoryInputLocked && !pending && !copyInProgress && !altTabRecent && now>=resumeAfter && now>=next && gameFocused && !Native.KeysBusy(scumCopyModifierKey,scumCopyKey,fullMapActive)) {
+                if(TrackingEnabled && keys.Available && !panelOpening && !SettingsVisible && !searchOpen && !chat.Paused && !inventoryInputLocked && !pending && !copyInProgress && !altTabRecent && !CopyLearningHoldsTracking && now>=resumeAfter && now>=next && gameFocused && !Native.KeysBusy(scumCopyModifierKey,scumCopyKey,fullMapActive)) {
                     int interval=CurrentTrackingIntervalMs(motionClock.Elapsed.TotalSeconds);
                     next=now.AddMilliseconds(interval);
                     PerformCopyAsync();
@@ -6306,7 +6308,7 @@ namespace ScumMiniMap {
                 if(!clipboardSnapshotReady) {
                     uint beforeCapture=Native.GetClipboardSequenceNumber();
                     IDataObject snapshot=await Native.CaptureClipboardAsync();
-                    if(IntensiveWorkPaused || adminCommandBusy || closing || IsDisposed || Native.GetClipboardSequenceNumber()!=beforeCapture) return;
+                    if(IntensiveWorkPaused || CopyLearningHoldsTracking || adminCommandBusy || closing || IsDisposed || Native.GetClipboardSequenceNumber()!=beforeCapture) return;
                     savedDataObject=snapshot; clipboardSnapshotReady=true;
                 }
                 sequence = Native.GetClipboardSequenceNumber();
@@ -6314,7 +6316,7 @@ namespace ScumMiniMap {
                     attempts++;
                     BeginCopyRequest();
                     CopyResult copyResult = await Native.Copy(
-                        () => !IntensiveWorkPaused && !closing && !panelOpening && !SettingsVisible && !searchOpen && TrackingEnabled && !chat.Paused && !inventoryInputLocked && DateTime.UtcNow >= resumeAfter,
+                        () => !IntensiveWorkPaused && !CopyLearningHoldsTracking && !closing && !panelOpening && !SettingsVisible && !searchOpen && TrackingEnabled && !chat.Paused && !inventoryInputLocked && DateTime.UtcNow >= resumeAfter,
                         scumCopyModifierKey, scumCopyKey,()=>fullMapActive,scumCopyScanCode,
                         // The delivery hook runs on the input thread. Read only input
                         // gates here; UI/control inspection stays in allowed() above.
