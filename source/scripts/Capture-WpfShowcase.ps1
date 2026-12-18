@@ -17,7 +17,7 @@ foreach($language in $Languages) {
     New-Item -ItemType Directory -Path $folder | Out-Null
     & $harness $exe $folder $language
     if($LASTEXITCODE -ne 0) { throw "Showcase capture failed: $language" }
-    if(@(Get-ChildItem -LiteralPath $folder -Filter '*.png').Count -ne 10) { throw "Incomplete gallery: $language" }
+    if(@(Get-ChildItem -LiteralPath $folder -Filter '*.png').Count -ne 13) { throw "Incomplete gallery: $language" }
     if((Get-ChildItem -LiteralPath $folder -Filter '*.png' | Measure-Object Length -Sum).Sum -ge 10MB) { throw "Gallery exceeds the conservative Discord upload budget: $language" }
     Compress-Archive -Path (Join-Path $folder '*.png'),(Join-Path $folder 'gallery.json') -DestinationPath (Join-Path $folder 'SCUM-MiniMap-Showcase.zip')
 }
@@ -25,9 +25,9 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../packaging/SHOWCASE.md') -Des
 @'
 # SCUM MiniMap showcase
 
-Ten real captures per language from the packaged WPF executable. Player names, coordinates, waypoints and deaths are synthetic demonstration data, using loopback TCP peers. These are app captures, not live SCUM gameplay or proof of Internet reachability. No router or firewall changes are requested.
+Each language has 13 WPF captures. The app uses synthetic players, coordinates, waypoints and death markers over local loopback connections.
 
-Upload the ten PNGs in filename order as a Discord gallery. Each gallery.json supplies matching native-language image descriptions. Keep the app named SCUM MiniMap, made for the Skynett community. The English post copy is in discord-en.md. These files are prepared assets; generating them does not post to Discord.
+Keep the 13 PNG files in filename order. Use gallery.json for image descriptions and discord-en.md for the English post. The captures stay local.
 
 Only PNGs and gallery.json are included in each gallery ZIP. Do not upload the harness or isolated-profile directories. Sharing keys are session-only; captured password fields are masked.
 '@ | Set-Content -LiteralPath (Join-Path $output 'README.md') -Encoding UTF8

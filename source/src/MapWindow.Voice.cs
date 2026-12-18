@@ -142,14 +142,16 @@ namespace ScumMiniMap {
             row.Controls.Add(voices); panel.Controls.Add(row);
             AddNumber(panel,Localization.Get("VoiceVolume"),0,100,voiceVolume,value=>{ voiceVolume=value; StopVoice(); }).Increment=5;
             var preview=new Button { Text=Localization.Get("VoicePreview"),Width=280,Enabled=available.Length>0 };
-            preview.Click+=(s,e)=>{
-                voicePreview=true;
-                string sentence=VoicePacks.Sentence(VoicePacks.SentenceDistance,false,JunctionAction.Left,1);
-                SpeakVoice(VoicePacks.HasSentenceClips(SelectedVoiceDirectory())?new[]{sentence}:new[]{VoicePacks.Clips[10],VoicePacks.Clips[2],VoicePacks.Clips[5]});
-            };
+            preview.Click+=(s,e)=>PreviewVoice();
             panel.Controls.Add(preview);
             var help=new Label { Text=Localization.Get("VoiceHelp"),Width=365,Height=48 };
             panel.Controls.Add(help);
+        }
+        void PreviewVoice() {
+            if(VoicePacks.Discover(VoiceRoot).Length==0) return;
+            voicePreview=true;
+            string sentence=VoicePacks.Sentence(VoicePacks.SentenceDistance,false,JunctionAction.Left,1);
+            SpeakVoice(VoicePacks.HasSentenceClips(SelectedVoiceDirectory())?new[]{sentence}:new[]{VoicePacks.Clips[10],VoicePacks.Clips[2],VoicePacks.Clips[5]});
         }
 
     }

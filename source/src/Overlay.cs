@@ -1001,6 +1001,8 @@ namespace ScumMiniMap {
             if(key==0x10 || key==0xA0 || key==0xA1)return "Shift";
             if(key==0x12 || key==0xA4 || key==0xA5)return "Alt";
             if(key==0xDC)return "\\";
+            // Punctuation and top-row digits: show what the key types on this keyboard layout.
+            if((key>=0xBA&&key<=0xC0)||(key>=0xDB&&key<=0xDF)||key==0xE2||(key>=0x30&&key<=0x39)) { string typed=Native.VirtualKeyCharacter(key);if(!string.IsNullOrEmpty(typed))return typed; }
 
             string name=((Keys)key).ToString();
 
@@ -1022,6 +1024,31 @@ namespace ScumMiniMap {
             if(key<=0 || key>=256 || !Valid(encoded)) return;
             lock(sync) { lastKey=key; lastScan=encoded; lastTime=DateTime.UtcNow; }
         }
+        // First-run guide: the last fresh physical (not injected) non-modifier key-down, so a coordinate
+        // the player copies by hand can tell which key SCUM's Copy Location is bound to.
+        static int learnKey,learnScan;
+        internal static volatile bool Learning;
+        static bool learnModified;
+        static DateTime learnTime=DateTime.MinValue;
+        internal static void ObserveLearn(int key,uint scan,uint flags,bool modifiersDown) {
+            if(key<=0 || key>=256 || IsModifierKey(key)) return;
+            int encoded=EncodeScanCode(scan,flags);
+            lock(sync) {
+                if(!Learning)return;
+                learnKey=key; learnScan=Valid(encoded)?encoded:0; learnModified=modifiersDown; learnTime=DateTime.UtcNow;
+            }
+        }
+        internal static bool LastLearn(out int key,out int scan,out bool modified,out DateTime time) {
+            lock(sync) { key=learnKey; scan=learnScan; modified=learnModified; time=learnTime; return key!=0; }
+        }
+        // A key pressed alone at most windowMs before the clipboard changed.
+        internal static bool TryLearn(DateTime clipboardChanged,int windowMs,out int key,out int scan) {
+            bool modified;DateTime time;
+            if(!LastLearn(out key,out scan,out modified,out time) || modified) return false;
+            double age=(clipboardChanged-time).TotalMilliseconds;
+            return age>=0 && age<=windowMs;
+        }
+        internal static void ResetLearn() { lock(sync) { learnKey=learnScan=0; learnModified=false; learnTime=DateTime.MinValue; } }
         internal static int EncodeScanCode(uint scan,uint flags) { return scan>0 && scan<=255?(int)scan|((flags&1)!=0?0x100:0):0; }
         internal static bool TryGet(int key,out int scan) {
             lock(sync) {
@@ -1333,6 +1360,8 @@ namespace ScumMiniMap {
                 bool fresh=transitions.Update(k,isDown);
                 bool altDown=transitions.IsDown(0x12) || transitions.IsDown(0xA4) || transitions.IsDown(0xA5)
                     || (Native.GetAsyncKeyState(0x12)&0x8000)!=0 || (Native.GetAsyncKeyState(0xA4)&0x8000)!=0 || (Native.GetAsyncKeyState(0xA5)&0x8000)!=0;
+                if(PhysicalKeyCapture.Learning && gameFocused && fresh && isDown && !injected)
+                    PhysicalKeyCapture.ObserveLearn(k,key.scan,key.flags,transitions.ShortcutModifiersDown(true) || altDown);
                 if(Native.CopyInProgress && isDown && (k==0x12 || k==0xA4 || k==0xA5 || k==0x09 || k==0x5B || k==0x5C)) {
                     CancelFromHook();
                 }

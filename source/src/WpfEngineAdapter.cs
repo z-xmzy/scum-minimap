@@ -274,6 +274,7 @@ namespace ScumMiniMap {
         bool onboardingPending;
         internal bool WpfNeedsOnboarding { get { return isFirstLaunch || onboardingPending; } }
         internal bool WpfIsFirstLaunch { get { return isFirstLaunch; } }
+        internal void WpfCompleteOnboardingForSession() { isFirstLaunch=false;onboardingPending=false; }
         internal bool WpfCompleteOnboarding() { string previous=wpfOnboardingVersion;bool first=isFirstLaunch,pending=onboardingPending;wpfOnboardingVersion=VersionString;isFirstLaunch=false;onboardingPending=false;if(SaveSettings())return true;wpfOnboardingVersion=previous;isFirstLaunch=first;onboardingPending=pending;return false; }
         internal void WpfPreviewPosition(string value) { if(!diagnosticMode)throw new InvalidOperationException("Preview requires diagnostic mode.");Accept(value);zoom=targetZoom=4f;autoZoom=false; }
         internal void WpfTactical(bool active) { fullMapActive=active;Native.CancelActiveCopy();inputGeneration++;fallbackKeysArmed=false; }
@@ -300,6 +301,57 @@ namespace ScumMiniMap {
             string error=AppControlBindingError(action,key,scan);if(error!=null)return error;
             var bindings=CurrentAppControls();bindings.Set(action,key,scan);ApplyAppControls(bindings);return null;
         }
+        // First-run guide, page 1: while it is visible the player binds SCUM's Copy Location to any key and
+        // presses it once. The coordinate that lands on the clipboard, together with the last fresh physical
+        // key pressed alone just before it, tells MiniMap which key to use. Automatic copying waits meanwhile,
+        // so every coordinate in that time was copied by hand.
+        internal const int CopyLearnWindowMs=600;
+        internal enum CopyLearnState { Waiting, Learned, Taken, Unrecognised }
+        bool copyKeyLearning,copyLearnHold,copyLearnAutoConfirmed;
+        CopyLearnState copyLearnState;
+        bool CopyLearningHoldsTracking { get { return copyKeyLearning && copyLearnHold && !copyLearnAutoConfirmed && copyLearnState!=CopyLearnState.Learned; } }
+        internal void WpfCopyKeyLearning(bool on,bool holdTracking) {
+            if(on!=copyKeyLearning) {
+                PhysicalKeyCapture.Learning=false;
+                PhysicalKeyCapture.ResetLearn();
+                copyLearnState=CopyLearnState.Waiting;copyLearnAutoConfirmed=false;
+                PhysicalKeyCapture.Learning=on;
+                // Keep a request already sent marked pending until its reply or timeout.
+                if(on && holdTracking)Native.CancelActiveCopy();
+            }
+            copyKeyLearning=on;copyLearnHold=on && holdTracking;
+        }
+        internal bool WpfCopyKeyLearningActive { get { return copyKeyLearning; } }
+        internal CopyLearnState WpfCopyLearnState { get { return copyLearnState; } }
+        // An automatic copy answered while learning: the key MiniMap presses already works in SCUM.
+        internal bool WpfCopyLearnAutoConfirmed { get { return copyLearnAutoConfirmed; } }
+        void LearnCopyKey(bool copiedByHand,DateTime now) {
+            if(!copyKeyLearning)return;
+            if(!copiedByHand) { copyLearnAutoConfirmed=true;return; }
+            int key,scan;
+            if(!PhysicalKeyCapture.TryLearn(now,CopyLearnWindowMs,out key,out scan)) { copyLearnState=CopyLearnState.Unrecognised;return; }
+            string error=WpfGameBind(2,key,scan);
+            if(error==null) { if(scumCopyModifierKey!=0)WpfSingleCopyKey(true);copyLearnState=CopyLearnState.Learned; }
+            else copyLearnState=CopyLearnState.Taken;
+        }
+        // Why the guide's status light is still grey: chat open, or SCUM not in front.
+        internal string WpfGuideBlocker() {
+            if(!Native.GameFocused())return Native.GameProcessRunning()?"focus":"game";
+            if(chat.Paused)return "chat";
+            return null;
+        }
+        // The player pressed one of MiniMap's own shortcuts in SCUM while learning and no coordinate followed:
+        // MiniMap swallowed that key, so SCUM never saw it.
+        internal bool WpfCopyLearnKeyIsShortcut() {
+            int key,scan;bool modified;DateTime time;
+            if(!copyKeyLearning || !PhysicalKeyCapture.LastLearn(out key,out scan,out modified,out time) || modified)return false;
+            double age=(DateTime.UtcNow-time).TotalMilliseconds;
+            if(age<800 || age>8000 || updated>=time)return false;
+            var bindings=CurrentAppControls();
+            foreach(var action in AppControlBindings.AllActions) { int bound=bindings.Key(action);if(bound!=0 && PhysicalKeyCapture.SameBinding(key,scan,bound,bindings.ScanCode(action)))return true; }
+            return false;
+        }
+        internal void WpfVoicePreview() { PreviewVoice(); }
         internal void WpfSingleCopyKey(bool single) { Native.CancelActiveCopy();scumCopyModifierKey=single?0:0x11;inputGeneration++;SettingsChanged();SaveSettings(); }
         internal string WpfGameBind(int index,int key,int scan) {
             if(key<=0||key>=256||key==0x1B||key==0x0D||key==0x09||PhysicalKeyCapture.IsModifierKey(key))return Localization.Get("KeyWizardNonModifier");

@@ -2197,7 +2197,8 @@ namespace ScumMiniMap {
         }
         bool TacticalVisible { get { return tactical.IsVisible&&tactical.WindowState!=WindowState.Minimized&&!IsIconic(new WindowInteropHelper(tactical).Handle); } }
         void SyncHudVisibility(bool force=false) {
-            bool show=ShouldShowHud(hudEnabled,TacticalVisible) && !hudMoving && !Native.GameMenuCursorVisible(Native.GameFocused());
+            ApplyHudSetupMode();
+            bool show=ShouldShowHud(hudEnabled,TacticalVisible) && !hudMoving && (HudSetupMode || !Native.GameMenuCursorVisible(Native.GameFocused()));
             if(!show) { if(hud.IsVisible)hud.Hide();return; }
             bool restore=!hud.IsVisible||hud.WindowState==WindowState.Minimized;
             if(hud.WindowState!=WindowState.Normal)hud.WindowState=WindowState.Normal;
@@ -2205,7 +2206,8 @@ namespace ScumMiniMap {
             var handle=new WindowInteropHelper(hud).EnsureHandle();if(IsIconic(handle)) { ShowNativeWindow(handle,4);restore=true; }
             if(force||restore) { hudVisualIdentity=null;hudMap.InvalidateVisual(); }
             if(diagnostic)return;
-            var state=engine.WpfSnapshot(false);hud.Width=state.HudWidth;hud.Height=state.HudHeight+(state.Status?60:0);
+            var state=engine.WpfSnapshot(false);double hudWidth,hudHeight;HudTargetSize(state,state.Status,out hudWidth,out hudHeight);
+            if(hud.Width!=hudWidth)hud.Width=hudWidth;if(hud.Height!=hudHeight)hud.Height=hudHeight;
             var source=HwndSource.FromHwnd(handle);if(source==null||source.CompositionTarget==null)return;
             var size=source.CompositionTarget.TransformToDevice.Transform(new Point(hud.Width,hud.Height));
             var bounds=RecoverHudBounds(new System.Drawing.Rectangle(state.HudLeft,state.HudTop,Math.Max(1,(int)Math.Ceiling(size.X)),Math.Max(1,(int)Math.Ceiling(size.Y))),System.Windows.Forms.Screen.AllScreens.Select(s=>s.WorkingArea).ToArray());
@@ -2252,7 +2254,7 @@ namespace ScumMiniMap {
             var window=new Window { Title="SCUM MiniMap HUD",Width=240,Height=300,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,Topmost=true,ShowInTaskbar=false,ShowActivated=false,Left=48,Top=48 };
             var layout=new Grid();layout.RowDefinitions.Add(new RowDefinition { Height=new GridLength(240) });layout.RowDefinitions.Add(new RowDefinition { Height=new GridLength(60) });
             hudMap=new WpfMapSurface { Compact=true,BaseMap=geography,Terrain=terrain };layout.Children.Add(hudMap);layout.Children.Add(BuildHudFrame());
-            var status=BuildHudStatus();Grid.SetRow(status,1);layout.Children.Add(status);hudLayout=layout;hudStatus=status;window.Content=layout;
+            var status=BuildHudStatus();Grid.SetRow(status,1);layout.Children.Add(status);layout.Children.Add(BuildHudSetup());hudLayout=layout;hudStatus=status;window.Content=layout;
             window.SourceInitialized+=(s,e)=> { IntPtr handle=new WindowInteropHelper(window).Handle;SetWindowLong(handle,-20,GetWindowLong(handle,-20)|0x08000000|0x20);OverlayRendering.Apply(window); };
             window.Closing+=(s,e)=> { if(!disposed&&window==hud) { e.Cancel=true;window.Hide(); } };return window;
         }
@@ -2331,9 +2333,11 @@ namespace ScumMiniMap {
                 engine.WpfStartToast();
             bool toastActive=DateTime.UtcNow<engine.WpfToastUntilUtc;
             bool hudStatusVisible=compact.Status||toastActive;
-            hud.Width=compact.HudWidth;hud.Height=compact.HudHeight+(hudStatusVisible?60:0);
-            hudLayout.RowDefinitions[0].Height=new GridLength(compact.StatusAbove&&hudStatusVisible?60:compact.HudHeight);
-            hudLayout.RowDefinitions[1].Height=new GridLength(compact.StatusAbove&&hudStatusVisible?compact.HudHeight:hudStatusVisible?60:0);
+            ApplyHudSetupMode();
+            double hudWidth,hudHeight;HudTargetSize(compact,hudStatusVisible,out hudWidth,out hudHeight);
+            if(hud.Width!=hudWidth)hud.Width=hudWidth;if(hud.Height!=hudHeight)hud.Height=hudHeight;
+            SetRowHeight(hudLayout.RowDefinitions[0],hudSetupShown?hudHeight:compact.StatusAbove&&hudStatusVisible?60:compact.HudHeight);
+            SetRowHeight(hudLayout.RowDefinitions[1],hudSetupShown?0:compact.StatusAbove&&hudStatusVisible?compact.HudHeight:hudStatusVisible?60:0);
             Grid.SetRow(hudMap,compact.StatusAbove&&hudStatusVisible?1:0);Grid.SetRow(hudFrame,Grid.GetRow(hudMap));SyncHudFrame(compact.Shape=="Circle",compact.Opacity);Grid.SetRow(hudStatus,compact.StatusAbove&&hudStatusVisible?0:1);
 StyleFollow();
             if(zoomResetButton!=null)zoomResetButton.Content=state.Zoom.ToString("0.0",CultureInfo.CurrentCulture)+"×";
@@ -2352,10 +2356,11 @@ StyleFollow();
                 lastRouteTextRefresh=refreshClock.ElapsedMilliseconds;
                 hudRoute.Text=compact.TrackingPaused?compact.TrackingStatus:state.Target==null?"": "→ "+state.Target.DisplayName+" · "+state.RouteSummary;
             }
-            if(toastActive)hudStatus.Visibility=Visibility.Visible;
-            else hudStatus.Visibility=compact.Status?Visibility.Visible:Visibility.Collapsed;
+            var statusVisibility=hudSetupShown?Visibility.Collapsed:toastActive||compact.Status?Visibility.Visible:Visibility.Collapsed;
+            if(hudStatus.Visibility!=statusVisibility)hudStatus.Visibility=statusVisibility;
             SyncHudToast(toastActive);
             SyncHudTravel(state,compact);
+            SyncHudSetup(compact);
             if(fullView)SyncTacticalChrome(state,compact);
             string identity=(state.Bunker==null?"world":state.Bunker.BunkerId)+"|"+(state.Store==null?"":System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(state.Store).ToString())+"|"+state.Grid+state.Zones+state.Waypoints+state.History+state.Labels+Localization.Current+"|"+state.Saved.Length+"|"+state.Saved.Count(m=>m.IsDeathMarker)+"|"+state.MapKey+"|"+state.Bindings.Key(AppControlAction.Search);
             identity+="|"+state.CustomZonesExpanded+"|"+System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(state.CustomZones);
@@ -3286,74 +3291,10 @@ StyleFollow();
             // Every Refresh (timer, slider drags) arrives here; redraw a preview only when what it shows changed.
             foreach(var preview in new[]{setupPreview,settingsPreview}) {if(preview==null||preview.PreviewIdentity==key)continue;preview.PreviewIdentity=key;preview.Width=210.0*state.HudWidth/Math.Max(state.HudWidth,state.HudHeight);preview.Height=210.0*state.HudHeight/Math.Max(state.HudWidth,state.HudHeight);preview.State=state;preview.InvalidateVisual();}
         }
-        sealed class GuideChecklistState { internal readonly bool[] Read=new bool[4];internal bool NoNumpad; }
-        // Getting-started checklist: keyboard choice first, then four numbered confirmations worked top to bottom.
-        // The SCUM menu path and the key capture sit under the line they belong to.
-        FrameworkElement BuildGuideChecklist(GuideChecklistState state,Action<bool> readyChanged) {
-            var root=new StackPanel();Action draw=null;
-            draw=()=> {
-                root.Children.Clear();
-                root.Children.Add(WpfKit.Note(Localization.Get("GuideSwitchApps")));
-                var choices=new UniformGrid { Columns=2 };string group="numpad-"+Guid.NewGuid().ToString("N");
-                foreach(bool noPad in new[]{false,true}) {
-                    bool selected=noPad;var face=new DockPanel();
-                    var tile=WpfKit.IconTile(noPad?"keyboard":"grid-3x3",null,34);tile.Margin=new Thickness(0,0,12,0);tile.VerticalAlignment=VerticalAlignment.Center;DockPanel.SetDock(tile,Dock.Left);face.Children.Add(tile);
-                    var label=WpfKit.Strong(Localization.Get(noPad?"GuideNoNumpad":"GuideHaveNumpad"),14);label.VerticalAlignment=VerticalAlignment.Center;face.Children.Add(label);
-                    var choice=WpfKit.ChoiceCard(face,state.NoNumpad==noPad,group,noPad?"guide-no-numpad":"guide-have-numpad");choice.Margin=new Thickness(noPad?5:0,0,noPad?0:5,0);
-                    choice.Checked+=(s,e)=> { if(state.NoNumpad==selected)return;state.NoNumpad=selected;state.Read[1]=state.Read[2]=false;draw(); };choices.Children.Add(choice);
-                }
-                root.Children.Add(WpfKit.Section(Localization.Get("GuideKeyboardTitle"),choices));
-                var binding=engine.WpfSnapshot(false);bool defaultKey=binding.CopyKey==Program.DefaultCopyKey&&binding.CopyModifier==0;
-                bool keyReady=state.NoNumpad?binding.CopyKey!=Program.DefaultCopyKey&&binding.CopyModifier==0:defaultKey;
-                if(!keyReady)state.Read[2]=false;
-                var progress=WpfKit.Mono("",13,WpfFieldTheme.Accent);progress.Tag="guide-progress";progress.TextTrimming=TextTrimming.None;progress.Margin=new Thickness(0,0,10,0);
-                var meter=WpfKit.Meter(0,state.Read.Length);meter.Width=84;
-                var trailing=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };trailing.Children.Add(progress);trailing.Children.Add(meter);
-                Action sync=()=> { int count=state.Read.Count(value=>value);progress.Text=count+" / "+state.Read.Length;WpfKit.SetMeter(meter,count,state.Read.Length);readyChanged(count==state.Read.Length&&keyReady); };
-                var list=new StackPanel();
-                for(int i=0;i<state.Read.Length;i++) {
-                    int index=i;string key=i==0?"GuideWindowed":i==1?(state.NoNumpad?"GuideScumOther":"GuideScumNumpad"):i==2?(state.NoNumpad?"GuideMiniOther":"GuideMiniNumpad"):"GuideCloseSettings";
-                    var text=WpfFieldTheme.Text(Localization.Get(key),15);text.TextWrapping=TextWrapping.Wrap;
-                    var check=new CheckBox { Content=text,IsChecked=state.Read[i],Tag="guide-read-"+i };
-                    var details=new List<UIElement>();
-                    if(i==1)details.Add(WpfKit.Breadcrumb(new[]{"SCUM","OPTIONS","MOUSE & KEYBOARD","CONTROLS","UI","COPY LOCATION","APPLY"},5,6));
-                    if(i==2) {
-                        string current=(binding.CopyModifier==0?"":PhysicalKeyCapture.KeyName(binding.CopyModifier)+" + ")+PhysicalKeyCapture.KeyName(binding.CopyKey);
-                        var keyRow=new WrapPanel();var caption=WpfFieldTheme.Text(Localization.Get("WizardKeyCopy"),13,WpfFieldTheme.Muted);caption.Margin=new Thickness(0,0,10,0);keyRow.Children.Add(caption);
-                        keyRow.Children.Add(WpfKit.KeyCap(current,"guide-current-key"));
-                        Button action=null;
-                        if(state.NoNumpad) {
-                            action=WpfKit.Primary(Localization.Get("WizardBtnCapture"),()=> {
-                                CaptureKey(Localization.Get("WizardKeyCopy"),(vk,scan)=> { if(vk==Program.DefaultCopyKey)return Localization.Get("GuideNoNumpad");string error=engine.WpfGameBind(2,vk,scan);if(error==null)engine.WpfSingleCopyKey(true);return error; },false);
-                                state.Read[2]=false;draw();
-                            },"keyboard");action.Tag="guide-capture-copy";action.IsEnabled=state.Read[1];
-                        } else if(!defaultKey) {
-                            action=WpfKit.Secondary(Localization.Get("GuideUseNumpad"),()=> { string error=engine.WpfGameBind(2,Program.DefaultCopyKey,0);if(error!=null) { ShowZoneMessage(error);return; }engine.WpfSingleCopyKey(true);state.Read[2]=false;draw(); },"rotate-ccw");action.Tag="guide-use-numpad";
-                        }
-                        if(action!=null) { action.MinHeight=32;action.Padding=new Thickness(12,4,14,4);action.Margin=new Thickness(14,0,0,0);keyRow.Children.Add(action); }
-                        details.Add(keyRow);
-                    }
-                    var card=WpfKit.CheckItem(check,(i+1).ToString("00",CultureInfo.InvariantCulture),details.ToArray());
-                    if(i==2)check.IsEnabled=keyReady;
-                    check.Click+=(s,e)=> { state.Read[index]=check.IsChecked==true;if(index==1&&state.NoNumpad)draw();else sync(); };list.Children.Add(card);
-                }
-                root.Children.Add(WpfKit.Section(Localization.Get("GuideChecklistTitle"),list,Localization.Get("GuideChecklistIntro"),trailing));
-                sync();
-            };draw();return root;
-        }
-        Window BuildFirstTimeGuide() {
-            var window=Window(Localization.Get("FirstTimeGuideTitle"),860,800);var dialog=new WpfKit.Dialog(window,Localization.Get("FirstTimeGuideTitle"),WpfKit.Plain(Localization.Get("WpfGettingStarted")));dialog.AddClose(Localization.Get("Close"));
-            var done=WpfKit.Primary(Localization.Get("Done"),()=> { if(engine.WpfCompleteOnboarding())window.Close();else WpfKit.Ask(window,Localization.Get("LocalSaveFailed"),Localization.Get("WizardTitle"),MessageBoxButton.OK,MessageBoxImage.Warning); },"check");done.Tag="guide-done";done.IsEnabled=false;done.MinWidth=140;
-            var hint=WpfFieldTheme.Text(Localization.Get("GuideFinishToContinue"),13,WpfFieldTheme.Muted);hint.VerticalAlignment=VerticalAlignment.Center;dialog.AddFooterLeft(hint);dialog.AddAction(done);
-            var state=new GuideChecklistState();dialog.Add(BuildGuideChecklist(state,ready=> { done.IsEnabled=ready;hint.Visibility=ready?Visibility.Collapsed:Visibility.Visible; }));
-            return window;
-        }
         void ShowSetupWindow(bool detailed) {
             if(disposed)return;
             if(setupWindow!=null) {setupWindow.WindowState=WindowState.Normal;setupWindow.Topmost=true;setupWindow.Show();FocusInteractive(setupWindow);return;}
             if(tactical.IsVisible) {tactical.Hide();engine.WpfTactical(false);}
-            // Automatic setup and Settings use one complete flow: the checklist
-            // leads into appearance, map layers, tracking and sharing settings.
             var window=BuildOnboarding(0);setupWindow=window;
             window.Topmost=true;window.Owner=null;window.ShowInTaskbar=true;window.WindowStyle=WindowStyle.SingleBorderWindow;window.ResizeMode=ResizeMode.CanResize;window.ShowActivated=!diagnostic;
             if(diagnostic) {window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=-32000;window.Top=-32000;}
@@ -3516,87 +3457,337 @@ StyleFollow();
             window.Closed+=(s,e)=> { timer.Stop();editor.Close();editor.Dispose();Refresh(); };window.Content=root;sync();return window;
         }
         static void RefreshSwatch(Button target,System.Windows.Forms.Button source) { var color=source.BackColor;target.Background=new SolidColorBrush(Color.FromArgb(color.A,color.R,color.G,color.B));target.ToolTip=System.Drawing.ColorTranslator.ToHtml(color); }
-        // Setup flow: a stepper rail (product, steps, language) beside one page at a time, with the step
-        // header on top and Back/Next pinned in a footer.
+        // First-run guide (seven pages). Page 1 must work before the rest: the window mode, SCUM's Copy Location
+        // key (learned from the key the player presses in the game) and a green light once a position arrives.
+        // Pages 2–7 are a short tour: an illustration on the left, at most three lines on the right.
+        sealed class GuideStartState { internal DateTime Opened=DateTime.UtcNow;internal bool Ready,Skipped,Flashed; }
+        internal const int GuidePages=7;
+        internal const int GuideHintSeconds=30,GuideSkipSeconds=60;
+        [StructLayout(LayoutKind.Sequential)] struct FlashWindowInfo { public uint Size;public IntPtr Window;public uint Flags,Count,Timeout; }
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashWindowInfo info);
+        static void FlashTaskbar(Window window) {
+            if(window==null||window.IsActive)return;var handle=new WindowInteropHelper(window).Handle;if(handle==IntPtr.Zero)return;
+            // FLASHW_TRAY | FLASHW_TIMERNOFG: flash the taskbar button until the window comes to the front.
+            var info=new FlashWindowInfo { Size=(uint)Marshal.SizeOf(typeof(FlashWindowInfo)),Window=handle,Flags=0x2|0xC,Count=0,Timeout=0 };
+            try { FlashWindowEx(ref info); } catch(Exception) { }
+        }
+        static string CopyKeyName(WpfMapState state) { return (state.CopyModifier==0?"":PhysicalKeyCapture.KeyName(state.CopyModifier)+" + ")+PhysicalKeyCapture.KeyName(state.CopyKey); }
+        // A line of text with key caps in place of {0}, {1}… (the player's actual bindings).
+        static FrameworkElement GuideKeyLine(string format,params string[] keys) {
+            var line=new WrapPanel { VerticalAlignment=VerticalAlignment.Center };
+            var parts=System.Text.RegularExpressions.Regex.Split(format??"",@"(\{\d\})");
+            foreach(string part in parts) {
+                if(part.Length==0)continue;
+                var token=System.Text.RegularExpressions.Regex.Match(part,@"^\{(\d)\}$");
+                if(token.Success) { int index=int.Parse(token.Groups[1].Value,CultureInfo.InvariantCulture);var cap=WpfKit.KeyCap(index<keys.Length?keys[index]:"?","guide-key");cap.Margin=new Thickness(2,2,2,2);line.Children.Add(cap);continue; }
+                foreach(string word in System.Text.RegularExpressions.Regex.Split(part,@"(?<=\s)")) {
+                    if(word.Length==0)continue;var text=WpfFieldTheme.Text(word,16,WpfFieldTheme.Ink);text.TextTrimming=TextTrimming.None;text.TextWrapping=TextWrapping.Wrap;text.VerticalAlignment=VerticalAlignment.Center;line.Children.Add(text);
+                }
+            }
+            return line;
+        }
+        enum GuideKeyStatus { Waiting,Taken,Alone,Learned }
+        // Page 1 of the open first-run guide; the in-game setup card reads the same state.
+        GuideStartState guideStart;
+        GuideKeyStatus GuideKey(GuideStartState start) {
+            var learn=engine.WpfCopyLearnState;bool ready=start!=null&&start.Ready;
+            if(learn==MapWindow.CopyLearnState.Taken||(!ready&&engine.WpfCopyLearnKeyIsShortcut()))return GuideKeyStatus.Taken;
+            if(learn==MapWindow.CopyLearnState.Unrecognised)return GuideKeyStatus.Alone;
+            return ready?GuideKeyStatus.Learned:GuideKeyStatus.Waiting;
+        }
+        // Until a new player finishes the guide, the in-game overlay shows setup progress instead of the map.
+        internal bool hudSetupPreview=false; // set by screenshot harnesses
+        // Only while the guide window really exists: if it is gone for any reason, the map comes back.
+        bool HudSetupMode { get { return engine.WpfNeedsOnboarding&&setupWindow!=null&&!disposed&&(!diagnostic||hudSetupPreview); } }
+        bool hudSetupShown;
+        void ApplyHudSetupMode() {
+            if(hudSetup==null)return;
+            bool on=HudSetupMode;
+            if(on==hudSetupShown&&(on||hudMap.Visibility==Visibility.Visible))return;
+            hudSetupShown=on;hudSetupSignature=null;
+            hudSetup.Visibility=on?Visibility.Visible:Visibility.Collapsed;
+            hudMap.Visibility=on?Visibility.Hidden:Visibility.Visible;hudFrame.Visibility=hudMap.Visibility;
+            if(!on) { hudVisualIdentity=null;hudMap.InvalidateVisual(); }
+        }
+        // After a new player's guide: map on, End-hidden state cleared, redrawn now rather than on the next tick.
+        void ShowMinimapAfterGuide() {
+            if(disposed)return;
+            hudEnabled=true;ApplyHudSetupMode();
+            lastRefresh=-1000;hudVisualIdentity=null;
+            if(!diagnostic)SyncHudVisibility(true);
+            Refresh();
+        }
+        Border hudSetup;TextBlock hudSetupKeyMark,hudSetupKey,hudSetupLight,hudSetupDone,hudSetupHint,hudSetupWindowMark;bool hudSetupSeenInGame;string hudSetupSignature;
+        // One size per refresh: setting a different size and then correcting it resized the overlay every tick.
+        void HudTargetSize(WpfMapState state,bool statusVisible,out double width,out double height) {
+            if(HudSetupMode) { width=Math.Max(state.HudWidth,250);height=Math.Max(state.HudHeight,230);return; }
+            width=state.HudWidth;height=state.HudHeight+(statusVisible?60:0);
+        }
+        static void SetRowHeight(RowDefinition row,double height) { if(row.Height.Value!=height||!row.Height.IsAbsolute)row.Height=new GridLength(height); }System.Windows.Shapes.Ellipse hudSetupLamp;StackPanel hudSetupSteps;
+        Border BuildHudSetup() {
+            var t=Theme;bool square=t.Chamfer>0||t.Uppercase;
+            var panel=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
+            var title=WpfFieldTheme.Text(Localization.Get("Onb2HudTitle"),15,WpfFieldTheme.Accent,true);title.TextWrapping=TextWrapping.Wrap;title.TextTrimming=TextTrimming.None;title.Margin=new Thickness(0,0,0,10);title.Tag="hud-setup-title";
+            if(t.Uppercase) { title.FontFamily=WpfFieldTheme.DisplayFont;title.FontWeight=FontWeights.Bold; }
+            panel.Children.Add(title);
+            hudSetupHint=WpfFieldTheme.Text("",14,WpfFieldTheme.Warn,true);hudSetupHint.TextWrapping=TextWrapping.Wrap;hudSetupHint.TextTrimming=TextTrimming.None;hudSetupHint.Margin=new Thickness(0,-2,0,10);hudSetupHint.Tag="hud-setup-hint";hudSetupHint.Visibility=Visibility.Collapsed;panel.Children.Add(hudSetupHint);
+            Func<UIElement,TextBlock,UIElement> row=(badge,text)=> {
+                var line=new DockPanel { Margin=new Thickness(0,0,0,9) };var holder=new Border { Width=24,Child=badge,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,1,6,0) };DockPanel.SetDock(holder,Dock.Left);line.Children.Add(holder);
+                text.TextWrapping=TextWrapping.Wrap;text.TextTrimming=TextTrimming.None;line.Children.Add(text);return line;
+            };
+            Func<string,Brush,TextBlock> mark=(glyph,brush)=> { var m=WpfFieldTheme.Text(glyph,14,brush,true);m.TextTrimming=TextTrimming.None;m.HorizontalAlignment=HorizontalAlignment.Center;return m; };
+            hudSetupSteps=new StackPanel();
+            hudSetupWindowMark=mark("1",WpfFieldTheme.Accent);hudSetupSteps.Children.Add(row(hudSetupWindowMark,WpfFieldTheme.Text(Localization.Get("Onb2HudWindow"),13,WpfFieldTheme.Ink)));
+            hudSetupKeyMark=mark("2",WpfFieldTheme.Accent);hudSetupKey=WpfFieldTheme.Text("",13,WpfFieldTheme.Ink);hudSetupKey.Tag="hud-setup-key";
+            hudSetupSteps.Children.Add(row(hudSetupKeyMark,hudSetupKey));
+            hudSetupLamp=new System.Windows.Shapes.Ellipse { Width=12,Height=12,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,3,0,0) };hudSetupLight=WpfFieldTheme.Text("",13,WpfFieldTheme.Ink);hudSetupLight.Tag="hud-setup-light";
+            hudSetupSteps.Children.Add(row(hudSetupLamp,hudSetupLight));
+            panel.Children.Add(hudSetupSteps);
+            hudSetupDone=WpfFieldTheme.Text("",14,WpfFieldTheme.Success,true);hudSetupDone.TextWrapping=TextWrapping.Wrap;hudSetupDone.TextTrimming=TextTrimming.None;hudSetupDone.Tag="hud-setup-done";panel.Children.Add(hudSetupDone);
+            hudSetup=new Border { Child=panel,Background=new SolidColorBrush(Color.FromArgb(0xE6,0x0B,0x10,0x13)),BorderBrush=WpfFieldTheme.Accent,BorderThickness=new Thickness(1),
+                CornerRadius=new CornerRadius(square?0:Math.Min(14,t.ControlRadius+4)),Padding=new Thickness(16,14,14,10),Visibility=Visibility.Collapsed,IsHitTestVisible=false,Tag="hud-setup" };
+            Grid.SetRowSpan(hudSetup,2);return hudSetup;
+        }
+        // Returns true while the setup card replaces the map.
+        bool SyncHudSetup(WpfMapState compact) {
+            ApplyHudSetupMode();
+            if(!hudSetupShown)return false;
+            var start=guideStart;bool ready=start!=null&&start.Ready,done=start!=null&&(start.Ready||start.Skipped);
+            var key=GuideKey(start);string blocker=engine.WpfGuideBlocker();
+            // Window mode counts as done once the card has been seen over the game.
+            if(blocker!="game"&&blocker!="focus")hudSetupSeenInGame=true;
+            // Redraw only when something the card shows changed (redrawing every tick made it flicker).
+            string signature=key+"|"+ready+"|"+done+"|"+blocker+"|"+hudSetupSeenInGame+"|"+CopyKeyName(compact)+"|"+Localization.CurrentCode;
+            if(signature==hudSetupSignature)return true;
+            hudSetupSignature=signature;
+            string hint=done?null:blocker=="game"?Localization.Get("Onb2HudStartGame"):blocker=="focus"?Localization.Get("Onb2BackToGame"):null;
+            hudSetupHint.Text=hint??"";hudSetupHint.Visibility=hint==null?Visibility.Collapsed:Visibility.Visible;
+            hudSetupWindowMark.Text=hudSetupSeenInGame?"✓":"1";hudSetupWindowMark.Foreground=hudSetupSeenInGame?WpfFieldTheme.Success:WpfFieldTheme.Accent;
+            switch(key) {
+                case GuideKeyStatus.Learned:hudSetupKey.Text=Localization.T("Onb2KeyLearned",CopyKeyName(compact));hudSetupKey.Foreground=WpfFieldTheme.Success;break;
+                case GuideKeyStatus.Taken:hudSetupKey.Text=Localization.Get("Onb2KeyTaken");hudSetupKey.Foreground=WpfFieldTheme.Warn;break;
+                case GuideKeyStatus.Alone:hudSetupKey.Text=Localization.Get("Onb2KeyAlone");hudSetupKey.Foreground=WpfFieldTheme.Warn;break;
+                default:hudSetupKey.Text=Localization.Get("Onb2HudKeyWaiting");hudSetupKey.Foreground=WpfFieldTheme.Ink;break;
+            }
+            hudSetupKeyMark.Text=key==GuideKeyStatus.Learned?"✓":"2";hudSetupKeyMark.Foreground=key==GuideKeyStatus.Learned?WpfFieldTheme.Success:WpfFieldTheme.Accent;
+            hudSetupLamp.Fill=ready?WpfFieldTheme.Success:WpfFieldTheme.Line2;
+            if(ready) { hudSetupLight.Text=Localization.Get("Onb2HudReady");hudSetupLight.Foreground=WpfFieldTheme.Success; }
+            else { hudSetupLight.Text=blocker=="chat"?Localization.Get("Onb2CloseChat"):Localization.Get("Onb2HudWaiting");hudSetupLight.Foreground=blocker=="chat"?WpfFieldTheme.Warn:WpfFieldTheme.Ink; }
+            hudSetupDone.Text=done?Localization.Get("Onb2HudContinue"):"";hudSetupDone.Visibility=done?Visibility.Visible:Visibility.Collapsed;
+            return true;
+        }
         Window BuildOnboarding(int initial) {
             engine.WpfRebuildSettings();var t=WpfFieldTheme.Current;
-            var window=Window(Localization.Get("WizardTitle"),1100,720);window.MinWidth=600;window.MinHeight=420;
+            var window=Window(Localization.Get("WizardTitle"),1100,740);window.MinWidth=600;window.MinHeight=420;window.Tag="onboarding";
             var layout=new Grid();layout.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(260) });layout.ColumnDefinitions.Add(new ColumnDefinition());
             var rail=new DockPanel { LastChildFill=true };layout.Children.Add(new Border { Child=rail,Background=t.GradientAccent?WpfFieldTheme.Glass:WpfFieldTheme.Panel,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(0,0,1,0) });
             var brand=new StackPanel { Margin=new Thickness(24,28,20,26) };var mark=new DockPanel();var logo=WpfKit.IconTile("map",null,32);logo.Margin=new Thickness(0,0,11,0);DockPanel.SetDock(logo,Dock.Left);mark.Children.Add(logo);
             var product=WpfFieldTheme.Text("SKYNETT",t.Uppercase?24:18,WpfFieldTheme.Ink,true);if(t.Uppercase) { product.FontFamily=WpfFieldTheme.DisplayFont;product.FontWeight=FontWeights.Bold; }mark.Children.Add(product);brand.Children.Add(mark);
             var tagline=WpfFieldTheme.Text("",12,WpfFieldTheme.Muted);tagline.TextWrapping=TextWrapping.Wrap;tagline.TextTrimming=TextTrimming.None;tagline.Margin=new Thickness(0,10,0,0);brand.Children.Add(tagline);DockPanel.SetDock(brand,Dock.Top);rail.Children.Add(brand);
-            Action draw=null;var language=new ComboBox { ItemsSource=Localization.LanguageDisplayNames,SelectedIndex=(int)Localization.Current };language.SelectionChanged+=(s,e)=> { Localization.Current=Localization.LanguageAt(language.SelectedIndex);engine.WpfRebuildSettings();filterIdentity=null;Refresh();if(draw!=null)draw(); };
-            var languageLabel=WpfKit.Label(Localization.Get("Language"));var languageBox=new StackPanel { Margin=new Thickness(22,12,22,22) };languageBox.Children.Add(languageLabel);languageBox.Children.Add(language);DockPanel.SetDock(languageBox,Dock.Bottom);rail.Children.Add(languageBox);
-            var steps=new StackPanel { Margin=new Thickness(14,0,14,0) };rail.Children.Add(new ScrollViewer { Content=steps,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled });
+            var steps=new StackPanel { Margin=new Thickness(14,0,14,16) };rail.Children.Add(new ScrollViewer { Content=steps,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled });
             var page=new DockPanel();Grid.SetColumn(page,1);layout.Children.Add(page);
-            var head=new StackPanel { Margin=new Thickness(40,30,40,0) };DockPanel.SetDock(head,Dock.Top);page.Children.Add(head);
+            // Header: step label and title on the left, language at the top right.
+            var headRow=new DockPanel { Margin=new Thickness(40,26,40,0) };DockPanel.SetDock(headRow,Dock.Top);page.Children.Add(headRow);
+            Action draw=null;var language=new ComboBox { ItemsSource=Localization.LanguageDisplayNames,SelectedIndex=(int)Localization.Current,MinWidth=150,Tag="onb2-language" };
+            language.SelectionChanged+=(s,e)=> { Localization.Current=Localization.LanguageAt(language.SelectedIndex);engine.WpfRebuildSettings();filterIdentity=null;Refresh();if(draw!=null)draw(); };
+            var languageLabel=WpfKit.Label(Localization.Get("Language"));var languageBox=new StackPanel { VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(16,0,0,0) };languageBox.Children.Add(languageLabel);languageBox.Children.Add(language);DockPanel.SetDock(languageBox,Dock.Right);headRow.Children.Add(languageBox);
+            var head=new StackPanel();headRow.Children.Add(head);
+            var segments=new UniformGrid { Rows=1,Columns=GuidePages,Margin=new Thickness(40,14,40,8) };DockPanel.SetDock(segments,Dock.Top);page.Children.Add(segments);
             var footer=new DockPanel { LastChildFill=false };var footerFrame=new Border { Child=footer,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(40,14,40,16),Background=t.GradientAccent?Brushes.Transparent:WpfFieldTheme.Panel };DockPanel.SetDock(footerFrame,Dock.Bottom);page.Children.Add(footerFrame);
             var content=new StackPanel { Margin=new Thickness(40,8,32,28) };var pageScroll=new ScrollViewer { Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,0,8,0) };page.Children.Add(pageScroll);
             Action arrange=null;
             window.SizeChanged+=(s,e)=> {
                 bool narrow=window.ActualWidth<900;double side=narrow?18:40;layout.ColumnDefinitions[0].Width=new GridLength(narrow?190:260);
-                head.Margin=new Thickness(side,narrow?20:30,side,0);content.Margin=new Thickness(side,8,side-8,28);footerFrame.Padding=new Thickness(side,14,side,16);if(arrange!=null)arrange();
+                headRow.Margin=new Thickness(side,narrow?18:26,side,0);segments.Margin=new Thickness(side,14,side,8);content.Margin=new Thickness(side,8,side-8,28);footerFrame.Padding=new Thickness(side,14,side,16);if(arrange!=null)arrange();
             };
-            int step=Math.Max(0,Math.Min(4,initial)),visited=step;var checklist=new GuideChecklistState();bool guideReady=false;Button wizardNext=null;TextBlock footerHint=null;int pageGeneration=0;
-            string[] stages={"FirstTimeGuideTitle","FieldAppearance","SecMapZones","SecTrackingZoom","TabSquad"};
-            Func<string,string> stageName=key=>System.Text.RegularExpressions.Regex.Replace(Localization.Get(key),@"^\s*\d+[.\s]+","");
-            Func<string,TextBlock> intro=key=> { var block=WpfKit.Help(Localization.Get(key),15);block.Margin=new Thickness(0,6,0,6);return block; };
+            int step=Math.Max(0,Math.Min(GuidePages-1,initial)),visited=step,pageGeneration=0;
+            var start=guideStart=new GuideStartState();
+            // Opening the guide again later: a working position already counts as the green light.
+            start.Ready=!engine.WpfNeedsOnboarding&&engine.WpfSnapshot(false).Position!=null;
+            Func<bool> firstDone=()=>start.Ready||start.Skipped||initial>0;
+            Action poll=null;
+            bool learning=false;
+            Action syncLearning=()=> {
+                bool on=step==0&&window.IsVisible&&!disposed;
+                if(learning==on)return;
+                learning=on;
+                // Only a new player's minimap waits for the key; an existing player's automatic copy keeps running.
+                engine.WpfCopyKeyLearning(on,engine.WpfNeedsOnboarding&&!start.Ready);
+            };
+            Action finish=()=> {
+                bool newPlayer=engine.WpfNeedsOnboarding;
+                if(!engine.WpfCompleteOnboarding()) {
+                    WpfKit.Ask(window,Localization.Get("LocalSaveFailed"),Localization.Get("WizardTitle"),MessageBoxButton.OK,MessageBoxImage.Warning);
+                    // Not saved: done for this run (the guide returns next launch), so the minimap still shows now.
+                    engine.WpfCompleteOnboardingForSession();
+                }
+                window.Close();
+                if(newPlayer)ShowMinimapAfterGuide();
+            };
+            Func<UIElement,Border> card=inner=>new Border { Child=inner,Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(t.Uppercase?0:Math.Min(12,t.ControlRadius)),Padding=new Thickness(20,18,20,18),Margin=new Thickness(0,6,0,6) };
+            // Page 1 card: a big number, one sentence and what goes with it.
+            Func<int,string,UIElement[],Border> stepCard=(number,instruction,details)=> {
+                var row=new DockPanel();var digit=WpfKit.Mono(number.ToString(CultureInfo.InvariantCulture),34,WpfFieldTheme.Accent);digit.FontWeight=FontWeights.Bold;digit.Width=46;digit.VerticalAlignment=VerticalAlignment.Top;digit.Margin=new Thickness(0,-6,10,0);DockPanel.SetDock(digit,Dock.Left);row.Children.Add(digit);
+                var body=new StackPanel();var line=WpfKit.Strong(instruction,17);line.TextWrapping=TextWrapping.Wrap;line.TextTrimming=TextTrimming.None;body.Children.Add(line);
+                foreach(var detail in details) { var element=detail as FrameworkElement;if(element!=null&&element.Margin==new Thickness(0))element.Margin=new Thickness(0,10,0,0);body.Children.Add(detail); }
+                row.Children.Add(body);var frame=card(row);frame.Tag="onb2-step-"+number;return frame;
+            };
+            // Pages 2–7: illustration left, up to three lines and their buttons right.
+            Func<string,string[],FrameworkElement> picture=(icon,extras)=> {
+                var stack=new StackPanel { HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
+                var big=WpfKit.IconTile(icon,null,92);big.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(big);
+                var row=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,18,0,0) };
+                foreach(string extra in extras) { var tile=WpfKit.IconTile(extra,WpfFieldTheme.Muted,38);tile.Margin=new Thickness(5,0,5,0);row.Children.Add(tile); }
+                stack.Children.Add(row);return stack;
+            };
+            Func<string,FrameworkElement,UIElement[],FrameworkElement> point=(icon,line,actions)=> {
+                var row=new DockPanel { Margin=new Thickness(0,8,0,10) };var glyph=WpfIcons.Create(icon,20,WpfFieldTheme.Accent);glyph.Margin=new Thickness(0,4,14,0);glyph.VerticalAlignment=VerticalAlignment.Top;DockPanel.SetDock(glyph,Dock.Left);row.Children.Add(glyph);
+                var body=new StackPanel();body.Children.Add(line);
+                if(actions!=null&&actions.Length>0) { var buttons=WpfKit.Actions(actions);buttons.Margin=new Thickness(0,8,0,0);body.Children.Add(buttons); }
+                row.Children.Add(body);return row;
+            };
+            Func<string,FrameworkElement> text=value=> { var block=WpfFieldTheme.Text(value,16,WpfFieldTheme.Ink);block.TextWrapping=TextWrapping.Wrap;block.TextTrimming=TextTrimming.None;return block; };
+            Func<Button,Button> small=button=> { button.MinHeight=32;button.Padding=new Thickness(12,4,14,4);return button; };
+            Action<FrameworkElement,FrameworkElement> tour=(illustration,lines)=> {
+                var grid=new Grid { Margin=new Thickness(0,10,0,0) };grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(300) });grid.ColumnDefinitions.Add(new ColumnDefinition());grid.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });grid.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+                var art=card(illustration);art.MinHeight=260;art.Tag="onb2-illustration";grid.Children.Add(art);grid.Children.Add(lines);
+                arrange=()=> {
+                    bool wide=window.ActualWidth<=0||window.ActualWidth>=980;grid.ColumnDefinitions[0].Width=wide?new GridLength(300):new GridLength(0);
+                    Grid.SetColumn(art,0);Grid.SetColumnSpan(art,wide?1:2);Grid.SetRow(art,0);Grid.SetColumn(lines,wide?1:0);Grid.SetColumnSpan(lines,wide?1:2);Grid.SetRow(lines,wide?0:1);
+                    lines.Margin=new Thickness(wide?32:0,wide?0:18,0,0);art.MinHeight=wide?260:180;
+                };arrange();content.Children.Add(grid);
+            };
             draw=()=> {
                 pageScroll.ScrollToTop();int drawing=++pageGeneration;window.Title=Localization.Get("WizardTitle");tagline.Text=WpfKit.Plain(Localization.Get("WpfGettingStarted"));languageLabel.Text=t.Caps(Localization.Get("Language"));
-                setupPreview=null;wizardNext=null;footerHint=null;arrange=null;content.Children.Clear();footer.Children.Clear();steps.Children.Clear();head.Children.Clear();
+                setupPreview=null;arrange=null;poll=null;content.Children.Clear();footer.Children.Clear();steps.Children.Clear();head.Children.Clear();segments.Children.Clear();
                 visited=Math.Max(visited,step);double marker=t.Tabs==WpfTabStyle.Rail?22:26;
-                for(int i=0;i<stages.Length;i++) {
-                    int index=i;Action navigate=()=> { if(drawing!=pageGeneration||index>visited||(step==0&&!guideReady&&index>0))return;step=index;draw(); };
-                    var button=WpfKit.Step(i+1,stageName(stages[i]),i==step,i<step||(i!=step&&i<visited),navigate);button.IsEnabled=i<=visited;steps.Children.Add(button);
-                    if(i<stages.Length-1)steps.Children.Add(new Border { Width=1.5,Height=10,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(10+marker/2-.75,0,0,2),Background=i<visited?WpfFieldTheme.Accent:WpfFieldTheme.Line2 });
+                Func<int,string> stageTitle=index=> { string name="Onb2Stage"+(index+1);return Localization.Get(name); };
+                for(int i=0;i<GuidePages;i++) {
+                    int index=i;Action navigate=()=> { if(drawing!=pageGeneration||index>visited||(index>0&&!firstDone()))return;step=index;draw(); };
+                    var button=WpfKit.Step(i+1,stageTitle(i),i==step,i<step||(i!=step&&i<visited),navigate);button.IsEnabled=i<=visited&&(i==0||firstDone());button.Tag="onb2-rail-"+i;steps.Children.Add(button);
+                    if(i<GuidePages-1)steps.Children.Add(new Border { Width=1.5,Height=10,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(10+marker/2-.75,0,0,2),Background=i<visited?WpfFieldTheme.Accent:WpfFieldTheme.Line2 });
                 }
-                head.Children.Add(WpfKit.Label(Localization.T("WizardStepIndicator",step+1,stages.Length)));head.Children.Add(WpfKit.Title(stageName(stages[step]),28));
-                var segments=new UniformGrid { Rows=1,Columns=stages.Length,Margin=new Thickness(0,16,0,8) };
-                for(int i=0;i<stages.Length;i++)segments.Children.Add(new Border { Height=3,Margin=new Thickness(0,0,i<stages.Length-1?6:0,0),Background=i<=step?WpfFieldTheme.AccentFill:WpfFieldTheme.Line,CornerRadius=new CornerRadius(t.Uppercase?0:1.5) });
-                head.Children.Add(segments);
+                head.Children.Add(WpfKit.Label(Localization.T("WizardStepIndicator",step+1,GuidePages)));head.Children.Add(WpfKit.Title(stageTitle(step),28));
+                for(int i=0;i<GuidePages;i++)segments.Children.Add(new Border { Height=3,Margin=new Thickness(0,0,i<GuidePages-1?6:0,0),Background=i<=step?WpfFieldTheme.AccentFill:WpfFieldTheme.Line,CornerRadius=new CornerRadius(t.Uppercase?0:1.5) });
+                var snapshot=engine.WpfSnapshot(false);var keys=snapshot.Bindings;
+                Func<AppControlAction,string> key=action=>PhysicalKeyCapture.KeyName(keys.Key(action));
+                Button next=null;
                 if(step==0) {
-                    content.Children.Add(BuildGuideChecklist(checklist,ready=> { guideReady=ready;if(wizardNext!=null)wizardNext.IsEnabled=ready;if(footerHint!=null)footerHint.Visibility=ready?Visibility.Collapsed:Visibility.Visible; }));
-                }else if(step==1) {
-                    content.Children.Add(intro("SetupAppearanceHelp"));
-                    var appearance=new Grid { Margin=new Thickness(0,8,0,0) };appearance.ColumnDefinitions.Add(new ColumnDefinition());appearance.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(250) });appearance.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });appearance.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
-                    var controls=new StackPanel();appearance.Children.Add(controls);AddSetupSettings(controls,2,draw,"SecAppearance",new[]{"MapWidth","MapHeight","MapOpacity"});AddAppearanceControls(controls,engine.WpfSnapshot(false));
-                    var side=new StackPanel();side.Children.Add(WpfKit.Label(Localization.Get("SetupPreview")));
-                    var preview=new WpfMapSurface { Compact=true,BaseMap=geography,Terrain=terrain,Width=210,Height=210,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Tag="setup-preview" };
-                    side.Children.Add(new Border { Child=preview,Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(Math.Min(12,t.ControlRadius)),Padding=new Thickness(14),MinHeight=240 });
-                    var move=WpfKit.Wide(WpfKit.Secondary(Localization.Get("WpfMoveMinimap"),ShowMoveHud,"move"));move.Margin=new Thickness(0,10,0,0);side.Children.Add(move);appearance.Children.Add(side);
-                    // Preview beside the controls on wide windows, above them on narrow ones.
-                    arrange=()=> {
-                        bool wide=window.ActualWidth<=0||window.ActualWidth>=980;appearance.ColumnDefinitions[1].Width=wide?new GridLength(250):new GridLength(0);
-                        Grid.SetColumn(side,wide?1:0);Grid.SetRow(side,0);Grid.SetRow(controls,wide?0:1);controls.Margin=new Thickness(0,0,wide?28:0,0);side.Margin=new Thickness(0,0,0,wide?0:18);side.MaxWidth=wide?double.PositiveInfinity:320;side.HorizontalAlignment=HorizontalAlignment.Left;
-                    };arrange();content.Children.Add(appearance);setupPreview=preview;
-                }else if(step==2) {
-                    content.Children.Add(intro("SetupMapHelp"));
-                    AddSetupSettings(content,2,draw,"SecMapZones",new[]{"GridLabels","GridBorders","ShowScumMap","ShowSavedZones","ConfigurePoiFilters"});
-                    var defaults=WpfKit.Secondary(Localization.Get("SetupDefaultColours"),()=> { engine.WpfDefaultColours();draw();Refresh(); },"rotate-ccw");defaults.Tag="setup-default-colours";defaults.Margin=new Thickness(0,10,0,4);
-                    ((StackPanel)((Expander)content.Children.Cast<object>().Last(item=>item is Expander)).Content).Children.Add(defaults);
-                }else if(step==3) {
-                    content.Children.Add(intro("SetupTrackingHelp"));
-                    AddSetupSettings(content,0,draw,"SecTrackingZoom",new[]{"AutoZoomSpeed","MaxZoom"});
-                    AddSetupSettings(content,0,draw,"SecBunkerMap");
-                }else if(step==4) {
-                    content.Children.Add(intro("SquadConnectHelp"));
-                    var card=new DockPanel();var icon=WpfKit.IconTile("users",null,44);icon.Margin=new Thickness(0,0,16,0);icon.VerticalAlignment=VerticalAlignment.Top;DockPanel.SetDock(icon,Dock.Left);card.Children.Add(icon);
-                    var words=new StackPanel();words.Children.Add(WpfKit.Strong(S("TabSquad"),16));var about=WpfKit.Help(S("SquadJoinHelp"),13);about.Margin=new Thickness(0,4,0,14);words.Children.Add(about);
-                    var connection=WpfKit.Primary(S("SquadJoin"),()=>ShowSquadEntry(false),"link");connection.Tag="setup-private-positions";words.Children.Add(connection);card.Children.Add(words);
-                    content.Children.Add(new Border { Child=card,Background=WpfFieldTheme.Raised,BorderBrush=WpfFieldTheme.Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(Math.Min(12,t.ControlRadius)),Padding=new Thickness(20,18,20,18),Margin=new Thickness(0,10,0,4) });
-                    var sharingDetails=new StackPanel { Margin=new Thickness(0,6,0,0) };
-                    foreach(var pair in new[]{new[]{"PrivatePositionGpsHelp","navigation"},new[]{"PrivatePositionMarkersHelp","map-pin"},new[]{"SetupSharingVisibility","eye"}}) {
-                        var row=new DockPanel { Margin=new Thickness(0,8,0,4) };var glyph=WpfIcons.Create(pair[1],16,WpfFieldTheme.Muted);glyph.Margin=new Thickness(2,2,12,0);glyph.VerticalAlignment=VerticalAlignment.Top;DockPanel.SetDock(glyph,Dock.Left);row.Children.Add(glyph);row.Children.Add(WpfKit.Help(Localization.Get(pair[0]),13));sharingDetails.Children.Add(row);
+                    content.Children.Add(WpfKit.Note(Localization.Get("Onb2AltTab")));
+                    content.Children.Add(stepCard(1,Localization.Get("Onb2Step1"),new UIElement[]{WpfKit.Breadcrumb(Localization.Get("Onb2Step1Menu").Split('|'),3,4)}));
+                    var keyRow=new WrapPanel { Margin=new Thickness(0,8,0,0) };var keyLabel=WpfFieldTheme.Text(Localization.Get("Onb2KeyCurrent"),14,WpfFieldTheme.Muted);keyLabel.VerticalAlignment=VerticalAlignment.Center;keyLabel.Margin=new Thickness(0,0,8,0);keyRow.Children.Add(keyLabel);
+                    var keyCap=WpfKit.KeyCap(CopyKeyName(snapshot),"onb2-key");keyRow.Children.Add(keyCap);
+                    var keyStatus=WpfFieldTheme.Text("",14,WpfFieldTheme.Muted,true);keyStatus.Tag="onb2-key-status";keyStatus.TextWrapping=TextWrapping.Wrap;keyStatus.TextTrimming=TextTrimming.None;keyStatus.VerticalAlignment=VerticalAlignment.Center;keyStatus.Margin=new Thickness(12,0,0,0);keyRow.Children.Add(keyStatus);
+                    var tip=WpfKit.Help(Localization.Get("Onb2Step2Tip"),14);tip.Margin=new Thickness(0,4,0,0);
+                    content.Children.Add(stepCard(2,Localization.Get("Onb2Step2"),new UIElement[]{WpfKit.Breadcrumb(Localization.Get("Onb2Step2Menu").Split('|'),5,6),tip,keyRow}));
+                    var lightRow=new DockPanel { Margin=new Thickness(0,12,0,0) };var light=new System.Windows.Shapes.Ellipse { Width=26,Height=26,Margin=new Thickness(0,0,14,0),VerticalAlignment=VerticalAlignment.Center,Tag="onb2-light" };DockPanel.SetDock(light,Dock.Left);lightRow.Children.Add(light);
+                    var lightText=WpfFieldTheme.Text("",19,WpfFieldTheme.Ink,true);lightText.Tag="onb2-light-text";lightText.TextWrapping=TextWrapping.Wrap;lightText.TextTrimming=TextTrimming.None;lightText.VerticalAlignment=VerticalAlignment.Center;lightRow.Children.Add(lightText);
+                    var reason=WpfFieldTheme.Text("",14,WpfFieldTheme.Muted);reason.Tag="onb2-reason";reason.TextWrapping=TextWrapping.Wrap;reason.TextTrimming=TextTrimming.None;reason.Margin=new Thickness(40,6,0,0);
+                    content.Children.Add(stepCard(3,Localization.Get("Onb2Step3"),new UIElement[]{lightRow,reason}));
+                    var skip=WpfKit.Quiet(Localization.Get("Onb2Skip"),()=> { if(drawing!=pageGeneration||(DateTime.UtcNow-start.Opened).TotalSeconds<GuideSkipSeconds)return;start.Skipped=true;step=1;draw(); });skip.Tag="onb2-skip";skip.FontSize=13;skip.MinHeight=30;skip.Margin=new Thickness(0,0,16,0);DockPanel.SetDock(skip,Dock.Right);
+                    var waiting=WpfFieldTheme.Text(Localization.Get("Onb2FinishFirst"),13,WpfFieldTheme.Muted);waiting.Tag="onb2-finish-first";waiting.VerticalAlignment=VerticalAlignment.Center;waiting.Margin=new Thickness(0,0,16,0);DockPanel.SetDock(waiting,Dock.Right);
+                    poll=()=> {
+                        var state=engine.WpfSnapshot(false);var learn=engine.WpfCopyLearnState;
+                        // Green only once the minimap can copy on its own: it learned the key, or its own copy was answered.
+                        if(learning&&!start.Ready&&(learn==MapWindow.CopyLearnState.Learned||engine.WpfCopyLearnAutoConfirmed)) {
+                            start.Ready=true;
+                            if(!start.Flashed) { start.Flashed=true;FlashTaskbar(window); }
+                        }
+                        ((TextBlock)keyCap.Child).Text=CopyKeyName(state);
+                        string status;Brush tone=WpfFieldTheme.Muted;
+                        switch(GuideKey(start)) {
+                            case GuideKeyStatus.Taken:status=Localization.Get("Onb2KeyTaken");tone=WpfFieldTheme.Warn;break;
+                            case GuideKeyStatus.Alone:status=Localization.Get("Onb2KeyAlone");tone=WpfFieldTheme.Warn;break;
+                            case GuideKeyStatus.Learned:status=Localization.T("Onb2KeyLearned",CopyKeyName(state));tone=WpfFieldTheme.Success;break;
+                            default:status=Localization.Get("Onb2KeyWaiting");break;
+                        }
+                        keyStatus.Text=status;keyStatus.Foreground=tone;
+                        light.Fill=start.Ready?WpfFieldTheme.Success:WpfFieldTheme.Line2;lightText.Text=Localization.Get(start.Ready?"Onb2Ready":"Onb2Waiting");lightText.Foreground=start.Ready?WpfFieldTheme.Success:WpfFieldTheme.Ink;
+                        double waited=(DateTime.UtcNow-start.Opened).TotalSeconds;
+                        if(start.Ready)reason.Text="";
+                        else {
+                            string blocker=engine.WpfGuideBlocker();var lines=new List<string>();
+                            if(blocker=="chat")lines.Add(Localization.Get("Onb2CloseChat"));else if(blocker=="focus")lines.Add(Localization.Get("Onb2BackToGame"));else if(blocker=="game")lines.Add(Localization.Get("Onb2HudStartGame"));
+                            if(waited>=GuideHintSeconds)lines.Add(Localization.Get("Onb2PressAgain"));
+                            reason.Text=string.Join("  ",lines);
+                        }
+                        if(next!=null)next.IsEnabled=start.Ready||start.Skipped;
+                        waiting.Visibility=start.Ready||waited>=GuideSkipSeconds?Visibility.Collapsed:Visibility.Visible;
+                        skip.Visibility=!start.Ready&&waited>=GuideSkipSeconds?Visibility.Visible:Visibility.Collapsed;
+                    };
+                    next=WpfKit.Primary(WpfKit.Plain(Localization.Get("WizardBtnNext")),()=> { if(drawing!=pageGeneration||!(start.Ready||start.Skipped))return;step=1;draw(); });
+                    next.Tag="setup-next";next.MinWidth=140;DockPanel.SetDock(next,Dock.Right);footer.Children.Add(next);footer.Children.Add(waiting);footer.Children.Add(skip);
+                    poll();
+                } else {
+                    var lines=new StackPanel();
+                    if(step==1) {
+                        var preview=new WpfMapSurface { Compact=true,BaseMap=geography,Terrain=terrain,Width=200,Height=200,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Tag="setup-preview" };
+                        var art=new StackPanel { HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };art.Children.Add(preview);
+                        var capRow=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,14,0,0) };
+                        foreach(string name in new[]{PhysicalKeyCapture.KeyName(snapshot.MapKey),key(AppControlAction.ToggleOverlay)}) { var cap=WpfKit.KeyCap(name);cap.Margin=new Thickness(4,0,4,0);capRow.Children.Add(cap); }
+                        art.Children.Add(capRow);
+                        lines.Children.Add(point("navigation",text(Localization.Get("Onb2Basic1")),null));
+                        lines.Children.Add(point("map",GuideKeyLine(Localization.Get("Onb2Basic2"),PhysicalKeyCapture.KeyName(snapshot.MapKey)),null));
+                        var change=small(WpfKit.Secondary(Localization.Get("Onb2ChangeKeys"),()=> { ShowSettings(1);if(window.IsVisible)draw(); },"keyboard"));change.Tag="onb2-change-keys";
+                        lines.Children.Add(point("keyboard",GuideKeyLine(Localization.Get("Onb2Basic3"),key(AppControlAction.Settings),key(AppControlAction.AddWaypoint),key(AppControlAction.Search),key(AppControlAction.ToggleOverlay),key(AppControlAction.ZoomIn),key(AppControlAction.ZoomOut)),new UIElement[]{change}));
+                        tour(art,lines);setupPreview=preview;
+                    } else if(step==2) {
+                        lines.Children.Add(point("map-pinned",text(Localization.T("Onb2Nav1",Localization.Get("MapGpsDestination"))),null));
+                        var voice=small(WpfKit.Secondary(Localization.Get("Onb2Voice"),()=>engine.WpfVoicePreview(),"volume-2"));voice.Tag="onb2-voice";
+                        lines.Children.Add(point("route",text(Localization.Get("Onb2Nav2")),new UIElement[]{voice}));
+                        lines.Children.Add(point("plane",text(Localization.Get("Onb2Nav3")),null));
+                        tour(picture("navigation",new[]{"route","volume-2","plane"}),lines);
+                    } else if(step==3) {
+                        lines.Children.Add(point("map-pin",GuideKeyLine(Localization.Get("Onb2Mark1"),key(AppControlAction.AddWaypoint)),null));
+                        lines.Children.Add(point("pencil",text(Localization.Get("Onb2Mark2")),null));
+                        var styles=small(WpfKit.Secondary(Localization.Get("Onb2PoiStyle"),()=> { settingsFocusSection="MapMarkers";try { ShowSettings(2); } finally { settingsFocusSection=null; } },"palette"));styles.Tag="onb2-poi-style";
+                        lines.Children.Add(point("server",text(Localization.Get("Onb2Mark3")),new UIElement[]{styles}));
+                        tour(picture("map-pin",new[]{"bookmark","tag","server"}),lines);
+                    } else if(step==4) {
+                        var current=relayGroups==null?null:relayGroups.Current;UIElement[] squadActions;
+                        if(current==null) {
+                            var create=small(WpfKit.Primary(S("SquadCreate"),()=> { ShowSquadEntry(true);if(window.IsVisible)draw(); },"user-plus"));create.Tag="onb2-squad-create";
+                            var join=small(WpfKit.Secondary(S("SquadJoin"),()=> { ShowSquadEntry(false);if(window.IsVisible)draw(); },"link"));join.Tag="setup-private-positions";
+                            squadActions=new UIElement[]{create,join};
+                        } else { var open=small(WpfKit.Secondary(S("SquadOpenPage"),ShowPrivatePositions,"users"));open.Tag="setup-private-positions";squadActions=new UIElement[]{open}; }
+                        lines.Children.Add(point("user-plus",text(Localization.Get("Onb2Squad1")),squadActions));
+                        lines.Children.Add(point("users",text(Localization.Get("Onb2Squad2")),null));
+                        lines.Children.Add(point("shield-user",text(Localization.Get("Onb2Squad3")),null));
+                        tour(picture("users",new[]{"share-2","route","map-pin"}),lines);
+                    } else if(step==5) {
+                        var bunker=small(WpfKit.Quiet(Localization.Get("Onb2GoSettings"),()=>ShowSettings(6),"settings"));bunker.Tag="onb2-settings-bunker";
+                        var death=small(WpfKit.Quiet(Localization.Get("Onb2GoSettings"),()=>ShowSettings(1),"settings"));death.Tag="onb2-settings-death";
+                        var crosshairs=small(WpfKit.Quiet(Localization.Get("Onb2GoSettings"),()=> { settingsFocusSection="Crosshair";try { ShowSettings(2); } finally { settingsFocusSection=null; } },"settings"));crosshairs.Tag="onb2-settings-crosshair";
+                        lines.Children.Add(point("layers",text(Localization.Get("Onb2More1")),new UIElement[]{bunker}));
+                        lines.Children.Add(point("skull",text(Localization.Get("Onb2More2")),new UIElement[]{death}));
+                        lines.Children.Add(point("crosshair",text(Localization.Get("Onb2More3")),new UIElement[]{crosshairs}));
+                        tour(picture("sparkles",new[]{"layers","skull","crosshair","contrast"}),lines);
+                    } else {
+                        var move=small(WpfKit.Secondary(Localization.Get("WpfMoveMinimap"),ShowMoveHud,"move"));move.Tag="onb2-move-minimap";
+                        lines.Children.Add(point("move",text(Localization.Get("Onb2Done1")),new UIElement[]{move}));
+                        var autoLabel=WpfFieldTheme.Text(Localization.Get("Onb2AutoLaunch"),16);autoLabel.TextWrapping=TextWrapping.Wrap;autoLabel.TextTrimming=TextTrimming.None;
+                        var auto=new CheckBox { Content=autoLabel,IsChecked=ScumAutoLaunch.Enabled,Tag="onb2-auto-launch",IsEnabled=!diagnostic,VerticalContentAlignment=VerticalAlignment.Center };System.Windows.Automation.AutomationProperties.SetName(auto,autoLabel.Text);
+                        auto.Click+=async(s,e)=> {
+                            if(diagnostic)return;bool enable=auto.IsChecked==true;auto.IsEnabled=false;
+                            try { await System.Threading.Tasks.Task.Run(()=>ScumAutoLaunch.SetEnabled(enable)); }
+                            catch(Exception error) { Program.LogException("ScumAutoLaunchGuide",error);WpfKit.Ask(window,error.Message,"SCUM MiniMap",MessageBoxButton.OK,MessageBoxImage.Error); }
+                            auto.IsChecked=ScumAutoLaunch.Enabled;auto.IsEnabled=true;
+                        };
+                        lines.Children.Add(point("power",auto,null));
+                        lines.Children.Add(point("circle-help",text(Localization.Get("Onb2Reopen")),null));
+                        tour(picture("circle-check",new[]{"move","power","circle-help"}),lines);
                     }
-                    content.Children.Add(new Expander { Header=WpfKit.Strong(Localization.Get("SetupMoreOptions"),15),Content=sharingDetails,Margin=new Thickness(0,14,0,0) });
+                    bool last=step==GuidePages-1;
+                    next=WpfKit.Primary(WpfKit.Plain(Localization.Get(last?"Onb2Play":"WizardBtnNext")),()=> { if(drawing!=pageGeneration)return;if(last)finish();else { step++;draw(); } },last?"check":null);
+                    next.Tag="setup-next";next.MinWidth=140;DockPanel.SetDock(next,Dock.Right);footer.Children.Add(next);
+                    if(!last) { var skipTour=WpfKit.Quiet(Localization.Get("Onb2SkipTour"),()=> { if(drawing==pageGeneration)finish(); });skipTour.Tag="onb2-skip-tour";skipTour.Margin=new Thickness(0,0,12,0);DockPanel.SetDock(skipTour,Dock.Right);footer.Children.Add(skipTour); }
                 }
-                var next=WpfKit.Primary(WpfKit.Plain(Localization.Get(step==4?"Done":"WizardBtnNext")),()=> { if(drawing!=pageGeneration||(step==0&&!guideReady)||!ValidateNumericFields(window))return;if(step==4) { if(engine.WpfCompleteOnboarding())window.Close();else WpfKit.Ask(window,Localization.Get("LocalSaveFailed"),Localization.Get("WizardTitle"),MessageBoxButton.OK,MessageBoxImage.Warning); }else { step++;draw(); } },step==4?"check":null);
-                wizardNext=next;next.IsEnabled=step!=0||guideReady;next.Tag="setup-next";next.MinWidth=140;DockPanel.SetDock(next,Dock.Right);footer.Children.Add(next);
-                if(step==0) { footerHint=WpfFieldTheme.Text(Localization.Get("GuideFinishToContinue"),13,WpfFieldTheme.Muted);footerHint.Margin=new Thickness(0,0,16,0);footerHint.Visibility=guideReady?Visibility.Collapsed:Visibility.Visible;DockPanel.SetDock(footerHint,Dock.Right);footer.Children.Add(footerHint); }
-                var back=WpfKit.Quiet(WpfKit.Plain(Localization.Get("WizardBtnPrev")),()=> { if(step>0) { step--;draw(); } },"chevron-left");back.Visibility=step>0?Visibility.Visible:Visibility.Hidden;DockPanel.SetDock(back,Dock.Left);footer.Children.Add(back);
-                RefreshSetupPreview();
-            };draw();window.Closed+=(s,e)=> { setupPreview=null;engine.WpfSave(); };window.Content=layout;RefreshSetupPreview();return window;
+                var back=WpfKit.Quiet(WpfKit.Plain(Localization.Get("WizardBtnPrev")),()=> { if(drawing==pageGeneration&&step>0) { step--;draw(); } },"chevron-left");back.Tag="setup-back";back.Visibility=step>0?Visibility.Visible:Visibility.Hidden;DockPanel.SetDock(back,Dock.Left);footer.Children.Add(back);
+                syncLearning();RefreshSetupPreview();
+            };
+            var ticker=new DispatcherTimer(DispatcherPriority.Background,window.Dispatcher) { Interval=TimeSpan.FromMilliseconds(250) };ticker.Tick+=(s,e)=> { if(poll!=null)poll(); };
+            window.IsVisibleChanged+=(s,e)=> { syncLearning();if(window.IsVisible)ticker.Start();else ticker.Stop(); };
+            draw();window.Closed+=(s,e)=> { ticker.Stop();setupPreview=null;if(guideStart==start)guideStart=null;if(learning)engine.WpfCopyKeyLearning(false,false);engine.WpfSave(); };window.Content=layout;RefreshSetupPreview();return window;
         }
         void CaptureKey(string title,Func<int,int,string> validate,bool unbind) {
             var window=Window(title,480,270);var dialog=new WpfKit.Dialog(window,title);
@@ -3709,7 +3900,7 @@ StyleFollow();
         internal void Preview(string folder) {
             Directory.CreateDirectory(folder);engine.WpfPreviewPosition("{X=-336602.375 Y=-270302.625 Z=18853.264|P=0 Y=90 R=0}");engine.WpfTarget(engine.WpfSearch("grid D4").First());
             var end=DateTime.UtcNow.AddSeconds(5);while(engine.WpfSnapshot(true).Calculating&&DateTime.UtcNow<end) { System.Windows.Forms.Application.DoEvents();System.Threading.Thread.Sleep(10); }
-            Refresh();Capture(tactical,Path.Combine(folder,"tactical-map.png"));for(int i=0;i<5;i++)using(new WindowLifetime(BuildOnboarding(i)))Capture(WindowLifetime.Current,Path.Combine(folder,"onboarding-"+(i+1)+".png"));
+            Refresh();Capture(tactical,Path.Combine(folder,"tactical-map.png"));for(int i=0;i<GuidePages;i++)using(new WindowLifetime(BuildOnboarding(i)))Capture(WindowLifetime.Current,Path.Combine(folder,"onboarding-"+(i+1)+".png"));
             for(int i=0;i<3;i++)using(new WindowLifetime(BuildSettings(i)))Capture(WindowLifetime.Current,Path.Combine(folder,"settings-"+new[]{"general","shortcuts","appearance"}[i]+".png"));
             using(new WindowLifetime(BuildSearch()))Capture(WindowLifetime.Current,Path.Combine(folder,"search.png"));foreach(string shape in new[]{"Square","Circle"}) { engine.WpfAppearance(shape,100);Refresh();Capture(hud,Path.Combine(folder,"hud-"+shape.ToLowerInvariant()+".png")); }
         }

@@ -365,6 +365,14 @@ namespace ScumMiniMap {
 
         [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code,uint mapType);
         [DllImport("user32.dll",EntryPoint="MapVirtualKeyExW")] static extern uint MapVirtualKeyEx(uint code,uint mapType,IntPtr layout);
+        // The character a punctuation or digit key types on the current keyboard layout (' or # rather than Oem7).
+        internal static string VirtualKeyCharacter(int key) {
+            try {
+                uint mapped=MapVirtualKeyEx((uint)key,2,GetKeyboardLayout(0))&0x7FFF;
+                if(mapped==0)return null;char c=(char)mapped;
+                return char.IsControl(c)||char.IsWhiteSpace(c)?null:char.ToUpper(c,System.Globalization.CultureInfo.CurrentCulture).ToString();
+            } catch(Exception) { return null; }
+        }
         internal static int ScanCodeToVirtualKey(int scanCode) {
             if(!PhysicalKeyCapture.Valid(scanCode)) return 0;
             uint encoded=(uint)((scanCode&0xFF)|((scanCode&0x100)!=0?0xE000:0));

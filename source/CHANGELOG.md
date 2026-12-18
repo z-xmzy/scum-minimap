@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.9.1] - 2026-12-18
+
+首次使用指南重做。The first-run guide has been rebuilt.
+
+- 第 1 页改成三步上手：改窗口模式、绑「复制位置」键、在沙盒或服务器里走两步，状态灯变绿就能用。Page 1 is now three steps: set windowed mode, bind Copy Location, and walk a few steps in a sandbox or server; a status light turns green when it works.
+- 在游戏里按一下绑的键，小地图自动认出是哪个键，适配所有键盘布局；不再需要选数字键盘。Press your bound key once in a sandbox or server and the minimap learns it automatically, on any keyboard layout; there is no longer a number-pad choice.
+- 键名按你的键盘布局显示（例如不再显示 Oem7）。Key names follow your keyboard layout (no more names like Oem7).
+- 没走完指南前，小地图的位置显示设置进度，不用切出游戏查看；没开 SCUM 时提示先进入沙盒或服务器。Until the guide is finished, the minimap's spot shows your setup progress so you don't need to leave the game; it asks you to join a sandbox or server when SCUM isn't running.
+- 走完或跳过指南，小地图立刻出现。The minimap appears as soon as the guide is finished or skipped.
+- 后 6 页是功能速览：基本操作、导航、标点和资源点、组队、其他功能、完成，可以一键跳过；以后点大地图右侧的 ? 可以再看。Pages 2–7 are a quick tour of basics, navigation, markers, squads and more; skip it in one click, and open it again from ? on the big map.
+- 指南文案已翻译成全部 22 种界面语言。The guide text is translated into all 22 interface languages.
+- 老用户更新后不弹指南，原有设置和按键不受影响。Existing players don't see the guide after updating; their settings and keys are untouched.
+- 修复：老用户打开指南停在第 1 页时，自动复制坐标不再被暂停。Fixed: automatic position copying no longer pauses while an existing player has page 1 of the guide open.
+
 ## [2.9.0] - 2026-12-13
 
 标点和小队按服务器分开，以及全模块 bug 审查后的修复。Markers and squads are now kept per server, plus fixes from a review of every module.

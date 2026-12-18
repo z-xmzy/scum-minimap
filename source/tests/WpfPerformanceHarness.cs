@@ -285,7 +285,7 @@ class WpfPreviewHarness {
    var localization=assembly.GetType("ScumMiniMap.Localization");var languageProperty=localization.GetProperty("Current");var originalLanguage=languageProperty.GetValue(null,null);var getLocalized=localization.GetMethod("Get");
    foreach(var languageValue in Enum.GetValues(assembly.GetType("ScumMiniMap.AppLanguage"))) {
     languageProperty.SetValue(null,languageValue,null);Call(runtime,"Refresh");Check((string)floatingSettings.ToolTip==(string)getLocalized.Invoke(null,new object[]{"Settings"})&&(string)floatingHelp.ToolTip==(string)getLocalized.Invoke(null,new object[]{"OpenStartupGuide"})&&(string)floatingDeaths.ToolTip==(string)getLocalized.Invoke(null,new object[]{"ClearDeathMarkers"}),"Floating tooltip language updates immediately: "+languageValue);
-    var guide=(Window)Call(runtime,"BuildOnboarding",0);try {var languageSelector=Children(guide).OfType<ComboBox>().Single();languageSelector.SelectedIndex=0;languageSelector.SelectedIndex=Convert.ToInt32(languageValue);Check(Children(guide).OfType<TextBlock>().Any(t=>t.Text==(string)getLocalized.Invoke(null,new object[]{"WpfGettingStarted"}))&&Children(guide).OfType<TextBlock>().Any(t=>t.Text==(string)getLocalized.Invoke(null,new object[]{"GuideChecklistIntro"})),"Setup guide refreshes translated headings and current POI defaults: "+languageValue); }finally {guide.Close();}
+    var guide=(Window)Call(runtime,"BuildOnboarding",0);try {var languageSelector=Children(guide).OfType<ComboBox>().Single();languageSelector.SelectedIndex=0;languageSelector.SelectedIndex=Convert.ToInt32(languageValue);Check(Children(guide).OfType<TextBlock>().Any(t=>t.Text==(string)getLocalized.Invoke(null,new object[]{"Onb2Step1"}))&&Children(guide).OfType<TextBlock>().Any(t=>t.Text==(string)getLocalized.Invoke(null,new object[]{"Onb2AltTab"})),"Setup guide refreshes instructions in the selected language: "+languageValue); }finally {guide.Close();}
    }
    languageProperty.SetValue(null,originalLanguage,null);Call(runtime,"Refresh");
    var foregroundBeforeMap=(IntPtr)foregroundMethod.Invoke(null,null);
@@ -315,39 +315,21 @@ class WpfPreviewHarness {
    double toolbarLeft=toolbar.Margin.Left;moveHandle.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(40,20));Check(toolbar.Margin.Left>toolbarLeft,"Toolbar move handle changes its position within the map");
    var resizeHandle=Children(mapWindow).OfType<System.Windows.Controls.Primitives.Thumb>().Single(t=>(t.ToolTip as string)=="Drag to resize controls");resizeHandle.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(80,0));Check(((ScaleTransform)toolbar.LayoutTransform).ScaleX>1,"Toolbar resize handle scales the controls");
    ((MenuItem)toolbar.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Check(toolbar.LayoutTransform.Value.IsIdentity&&toolbar.Margin.Left==24,"Toolbar reset restores its original size and position");
-   for(int i=0;i<5;i++) { var w=(Window)Call(runtime,"BuildOnboarding",i);Capture(type,w,Path.Combine(args[1],"onboarding-"+(i+1)+".png"));w.Close(); }
-   var setup=(Window)Call(runtime,"BuildOnboarding",1);
-   try {
-    var extraAppearance=Children(setup).OfType<Expander>().Single();Check(!extraAppearance.IsExpanded&&!Children(extraAppearance).Contains(SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapWidth"}))),"Simple Appearance keeps size controls visible and extra settings collapsed");
-    var extraHeader=extraAppearance.Header as TextBlock;Check(extraHeader!=null&&((SolidColorBrush)extraHeader.Foreground).Color.R>180,"More options headings remain readable against the dark setup background");
-    Check(Children(setup).OfType<Button>().Count(button=>(button.Content as string??"").StartsWith("5    "))==1,"Setup exposes five focused configuration pages in its navigation rail");
-    var setupState=Call(engine,"WpfSnapshot",false);int originalWidth=(int)Field(setupState,"HudWidth"),originalHeight=(int)Field(setupState,"HudHeight"),originalOpacity=(int)Field(setupState,"Opacity");string originalShape=(string)Field(setupState,"Shape");bool originalRotate=(bool)Field(setupState,"RotateMap"),originalCluster=(bool)Field(setupState,"PoiClustering");
-    EditNumber(SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapWidth"})),"360");EditNumber(SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapHeight"})),"280");EditNumber(SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapOpacity"})),"83");
-    var setupShape=Children(setup).OfType<ComboBox>().Single(combo=>(combo.Tag as string)=="minimap-shape");setupShape.SelectedIndex=setupShape.SelectedIndex==1?0:1;var changedSetup=Call(engine,"WpfSnapshot",false);Check((int)Field(changedSetup,"HudWidth")==360&&(int)Field(changedSetup,"HudHeight")==280&&(int)Field(changedSetup,"Opacity")==83,"Setup size, height and opacity edit live HUD settings; shape preserves opacity");
-    var setupRotate=Children(setup).OfType<CheckBox>().Single(check=>(check.Tag as string)=="rotate-minimap");setupRotate.IsChecked=!originalRotate;var setupCluster=Children(setup).OfType<CheckBox>().Single(check=>(check.Tag as string)=="poi-clustering");setupCluster.IsChecked=!originalCluster;Call(runtime,"Refresh");
-    var setupSurface=Children(setup).OfType<FrameworkElement>().Single(element=>(element.Tag as string)=="setup-preview");Check((bool)Field(Call(engine,"WpfSnapshot",false),"RotateMap")==!originalRotate&&(bool)Field(Call(engine,"WpfSnapshot",true),"PoiClustering")==!originalCluster&&Math.Abs(setupSurface.Width/setupSurface.Height-360d/280)<.01,"Setup rotation and clustering affect map state and preview retains configured proportions");
-    var invalidWidth=SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapWidth"}));EditNumber(invalidWidth,"99999");Check((int)Field(Call(engine,"WpfSnapshot",false),"HudWidth")==360&&invalidWidth.Text=="99999"&&invalidWidth.BorderBrush==Brushes.OrangeRed,"Setup rejects out-of-range minimap dimensions");
-    engine.GetType().GetField("diagnosticMode",Hidden).SetValue(engine,false);try {Call(engine,"WpfSave");}finally {engine.GetType().GetField("diagnosticMode",Hidden).SetValue(engine,true);}string setupIni=File.ReadAllText(Path.Combine(args[1],"isolated-profile/settings.ini"));Check(setupIni.Contains("Width=360")&&setupIni.Contains("Height=280")&&setupIni.Contains("Opacity=83")&&setupIni.Contains("PoiClustering="+!originalCluster),"Setup configuration persists through the real settings writer");
-    EditNumber(SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapWidth"})),originalWidth.ToString());EditNumber(SettingInput(setup,(string)getLocalized.Invoke(null,new object[]{"MapHeight"})),originalHeight.ToString());Call(engine,"WpfAppearance",originalShape,originalOpacity);Call(engine,"WpfRotate",originalRotate);Call(engine,"WpfPoiClustering",originalCluster);
-   }finally {setup.Close();}
-   var colourSetup=(Window)Call(runtime,"BuildOnboarding",2);try {
-    Check(Children(colourSetup).OfType<TextBlock>().Any(text=>text.Text==(string)getLocalized.Invoke(null,new object[]{"PlayerMarkerColor"}))&&Children(colourSetup).OfType<TextBlock>().Any(text=>text.Text==(string)getLocalized.Invoke(null,new object[]{"RouteGuidanceColor"}))&&Children(colourSetup).OfType<TextBlock>().Any(text=>text.Text==(string)getLocalized.Invoke(null,new object[]{"RouteHistoryColor"})),"Setup provides player, route and history colour controls");
-    engine.GetType().GetField("routeHistoryColor",Hidden).SetValue(engine,System.Drawing.Color.Magenta);Children(colourSetup).OfType<Button>().Single(button=>(button.Tag as string)=="setup-default-colours").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check((int)Field(Call(engine,"WpfSnapshot",false),"HistoryColor")==System.Drawing.Color.FromArgb(164,177,188).ToArgb(),"Setup restores the actual default history colour");
-   }finally {colourSetup.Close();}
-   var sharingSetup=(Window)Call(runtime,"BuildOnboarding",4);try {Check(Children(sharingSetup).OfType<Button>().Any(button=>(button.Tag as string)=="setup-private-positions")&&Children(sharingSetup).OfType<TextBlock>().Any(text=>text.Text==(string)getLocalized.Invoke(null,new object[]{"SetupSharingVisibility"})),"Setup offers private Host/Join configuration and explains player visibility pills");}finally {sharingSetup.Close();}
-   var trackingSetup=(Window)Call(runtime,"BuildOnboarding",3);try {Check(Children(trackingSetup).OfType<Expander>().All(e=>!e.IsExpanded)&&!Children(trackingSetup).OfType<Button>().Any(b=>(b.Tag as string)=="open-admin-commands")&&Children(trackingSetup).OfType<TextBlock>().Any(t=>t.Text==(string)getLocalized.Invoke(null,new object[]{"SetupTrackingHelp"})),"Simple tracking has a short explanation and collapsed detailed controls without unrelated admin tools");}finally {trackingSetup.Close();}
-   var groupSetup=(Window)Call(runtime,"BuildOnboarding",4);try {Check(Children(groupSetup).OfType<TextBlock>().Any(text=>text.Text==(string)getLocalized.Invoke(null,new object[]{"PrivateGroupHelp"})),"First-time setup explains persistent codes, owner refresh and multiple groups");}finally {groupSetup.Close();}
-   var checklistSetup=(Window)Call(runtime,"BuildOnboarding",0);try {
-    var next=Children(checklistSetup).OfType<Button>().Single(b=>(b.Tag as string)=="setup-next");
-    Check(!next.IsEnabled,"Setup Next stays disabled until all checklist lines are acknowledged");
-    var future=Children(checklistSetup).OfType<Button>().Single(b=>(b.Content as string??"").StartsWith("5    "));future.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-    Check(Children(checklistSetup).Contains(next),"Unvisited sidebar pages cannot bypass the checklist");
-    foreach(var check in Children(checklistSetup).OfType<CheckBox>().Where(c=>(c.Tag as string??"").StartsWith("guide-read-")).ToArray()) {check.IsChecked=true;check.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
-    Check(next.IsEnabled,"Acknowledging all setup checklist lines enables a normal Next button");
-    next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));var after=string.Join("|",Children(checklistSetup).OfType<TextBlock>().Select(t=>t.Text));
-    Check(!Children(checklistSetup).Contains(next),"One normal Next click advances setup without a timed hold");
-    next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(after==string.Join("|",Children(checklistSetup).OfType<TextBlock>().Select(t=>t.Text)),"A stale queued Next click cannot skip another setup page");
-   }finally {checklistSetup.Close();}
+   string[] pageTags={"onb2-light","setup-preview","onb2-voice","onb2-poi-style","setup-private-positions","onb2-settings-crosshair","onb2-auto-launch"};
+   for(int i=0;i<pageTags.Length;i++) {
+    var w=(Window)Call(runtime,"BuildOnboarding",i);
+    try {
+     var elements=Children(w).OfType<FrameworkElement>().ToArray();
+     Check(elements.Count(e=>(e.Tag as string??"").StartsWith("onb2-rail-"))==7&&elements.Any(e=>e.Tag as string==pageTags[i]),"Guide rail and page content "+(i+1));
+     Check(!elements.Any(e=>e.Tag as string=="minimap-shape"||e.Tag as string=="setting-number"),"Detailed configuration stays in Settings on page "+(i+1));
+     if(i==1) {
+      var preview=elements.Single(e=>e.Tag as string=="setup-preview");
+      var guideState=Call(engine,"WpfSnapshot",false);
+      Check(Math.Abs(preview.Width/preview.Height-(int)Field(guideState,"HudWidth")/(double)(int)Field(guideState,"HudHeight"))<.01,"The guide preview retains the configured HUD proportions");
+     }
+     Capture(type,w,Path.Combine(args[1],"onboarding-"+(i+1)+".png"));
+    } finally { w.Close(); }
+   }
    var groupsWindow=(Window)Call(runtime,"BuildRelayGroups");try {
     Capture(type,groupsWindow,Path.Combine(args[1],"persistent-groups.png"));
     Check(Children(groupsWindow).OfType<PasswordBox>().Single().MaxLength==128&&Children(groupsWindow).OfType<Button>().Any(b=>(b.Tag as string)=="group-connect")&&Children(groupsWindow).OfType<Button>().Any(b=>(b.Tag as string)=="group-create"),"Group setup offers paste-code Connect and one-click create-and-copy");
@@ -570,7 +552,7 @@ var movedGps=Call(activeGpsFixture,"Clone");movedGps.GetType().GetField("Name").
    Children(moveEditor).OfType<Button>().Single(b=>(b.Content as string)=="Done").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
    var movedHud=Call(engine,"WpfSnapshot",false);Check((int)Field(movedHud,"HudLeft")==(int)Math.Round(expectedHudLocation.X)&&(int)Field(movedHud,"HudTop")==(int)Math.Round(expectedHudLocation.Y),"Minimap positioning commits the dragged location through the saved backend bounds");
    var cancelEditor=(Window)Call(runtime,"BuildHudMoveEditor");cancelEditor.Left=-31700;cancelEditor.Top=-31600;cancelEditor.Close();var cancelledHud=Call(engine,"WpfSnapshot",false);Check((int)Field(cancelledHud,"HudLeft")== (int)Field(movedHud,"HudLeft")&&(int)Field(cancelledHud,"HudTop")== (int)Field(movedHud,"HudTop"),"Cancelling minimap positioning preserves the last saved location");
-   Check(Directory.GetFiles(args[1],"*.png").Length==16&&Directory.GetFiles(args[1],"onboarding-*.png").Length==5,"All five setup pages, main-map placement, settings, search, tactical map, both HUD shapes, rotating HUD, persistent groups and direct connection setup were rendered");
+   Check(Directory.GetFiles(args[1],"*.png").Length==18&&Directory.GetFiles(args[1],"onboarding-*.png").Length==7,"All seven guide pages, main-map placement, settings, search, tactical map, both HUD shapes, rotating HUD, persistent groups and direct connection setup were rendered");
    Check(Call(engine,"WpfGameBind",0,0x0D,0)!=null,"The WPF game-key adapter rejects Enter as a reserved binding");
    var sample=Call(engine,"WpfSnapshot",false);
    Check((int)Field(sample,"HudWidth")>=240&&(int)Field(sample,"HudHeight")>=240,"The new HUD reads its saved size from the controller");
