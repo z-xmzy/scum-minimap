@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.3] - 2026-12-20
+
+导航修复。A navigation fix.
+
+- 导航：目标点或自己站在建筑里、陡坡上时，不再算不出路线或等很久；会先接到旁边最近能走的位置（40 米内）再算路，最后用一小段直线连到目标。Navigation: when the destination or you are inside a building or on a steep slope, the route no longer fails or takes a long time; it first joins the nearest walkable spot within 40 m, routes from there, and finishes with a short straight line to the target.
+- 步行模式也能导航到建筑里。Walking mode can now navigate to a destination inside a building.
+
 ## [2.9.2] - 2026-12-18
 
 两处修复。Two fixes.

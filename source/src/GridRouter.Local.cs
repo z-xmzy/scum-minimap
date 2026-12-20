@@ -31,9 +31,84 @@ namespace ScumMiniMap {
             return FindAtHeight(a,b,mode,current,null,null);
         }
         internal RoadRoute FindAtHeight(PointF a,PointF b,RoadRouteMode mode,Func<bool> current,double? startHeight,double? endHeight) {
-            RoadRoute route=FindAtHeightCore(a,b,mode,current,startHeight,endHeight);
+            PointF start=a,end=b;
+            if(isLoaded&&ValidRouteRequest(a,b,mode)) {
+                RoadRouteMode access=mode==RoadRouteMode.Quickest?RoadRouteMode.Shortest:mode;
+                start=SnapBlockedEnd(a,startHeight,access);
+                end=SnapBlockedEnd(b,endHeight,access);
+                // A projected road can cover water just outside the surveyed deck footprint.
+                // Only resolve this ambiguity on a trip that already needed a ground snap.
+                if(start==a&&end!=b)start=SnapBridgeApproach(a,startHeight,access);
+                else if(end==b&&start!=a)end=SnapBridgeApproach(b,endHeight,access);
+            }
+            RoadRoute route=FindAtHeightCore(start,end,mode,current,startHeight,endHeight);
+            if(route!=null&&(start!=a||end!=b)) {
+                route.PlayerPoint=a;route.TargetPoint=b;
+                if(route.Success)AddEndConnectors(route,a,b,start!=a,end!=b);
+                // Still failing after the snap: keep the original handling of the real points,
+                // including the external fine router, so a snap never makes a trip worse.
+                else if(current==null||current())route=FindAtHeightCore(a,b,mode,current,startHeight,endHeight);
+            }
             AssignSurfaces(route);
             return route;
+        }
+        static bool ValidRouteRequest(PointF a,PointF b,RoadRouteMode mode) {
+            return Finite(a.X)&&Finite(a.Y)&&Finite(b.X)&&Finite(b.Y)&&
+                a.X>=0&&a.Y>=0&&b.X>=0&&b.Y>=0&&a.X<1&&a.Y<1&&b.X<1&&b.Y<1&&Enum.IsDefined(typeof(RoadRouteMode),mode);
+        }
+        const int BlockedEndCells=10;
+        const double BlockedEndMeters=40;
+        PointF SnapBlockedEnd(PointF p,double? height,RoadRouteMode access) {
+            GridLevel fine=levels[LevelFine];int cell;
+            if(SurfaceGroup(p,height)!=0||LineClear(p,p,access,fine,null))return p;
+            if(!SnapCell(fine,p.X,p.Y,access,null,BlockedEndCells,out cell,c=>{
+                if(!LineClear(c,c,access,fine,null))return false;
+                BridgeGround ground;
+                if(bridges==null||!bridges.Ground.TryGetValue(bridges.Cell(c),out ground))return true;
+                return SurfaceGroup(c,height)==0&&Passable(access,ground.Cost)&&(access==RoadRouteMode.Walking||ground.Class<4);
+            }))return p;
+            return FineCenter(fine,cell%fine.Width,cell/fine.Width);
+        }
+        PointF SnapBridgeApproach(PointF p,double? height,RoadRouteMode access) {
+            GridLevel fine=levels[LevelFine];BridgeGround ground;int cell;
+            if(bridges==null||!bridges.Ground.TryGetValue(bridges.Cell(p),out ground)||
+                ground.Cost!=CostWater||SurfaceGroup(p,height)!=0||!LineClear(p,p,RoadRouteMode.Quickest,fine,null))return p;
+            // Follow only continuous road pixels to a marked deck with real ground connections.
+            // BridgeSection must still find the route through the deck and its entrances.
+            if(!SnapCell(fine,p.X,p.Y,access,null,BlockedEndCells,out cell,c=>{
+                int deck;
+                if(!bridges.MarkedDeck.TryGetValue(bridges.Cell(c),out deck))return false;
+                if(height.HasValue&&Math.Abs(height.Value-ground.Height)<=Math.Abs(height.Value-bridges.Height(deck)))return false;
+                int group=bridges.Group(deck);
+                return bridges.OpenGroups.Contains(group)&&SurfaceGroup(c,height)==group&&
+                    RoadRouter.DistanceMeters(c,bridges.Point(deck))<=1.2&&LineClear(p,c,RoadRouteMode.Quickest,fine,null)&&
+                    LineClear(p,c,access,fine,null);
+            }))return p;
+            return FineCenter(fine,cell%fine.Width,cell/fine.Width);
+        }
+        static void AddEndConnectors(RoadRoute route,PointF start,PointF end,bool snappedStart,bool snappedEnd) {
+            var line=new List<PointF>(route.Polyline);
+            var layers=route.BridgeLayers==null?null:new List<int>(route.BridgeLayers);
+            double head=0,tail=0;
+            if(line[0]!=start) {
+                head=RoadRouter.DistanceMeters(start,line[0]);
+                line.Insert(0,start);
+                // BridgeSection can omit an unsnapped point offset from a surveyed deck node.
+                if(layers!=null)layers.Insert(0,snappedStart?0:layers[0]);
+                if(route.JunctionIndices!=null)for(int i=0;i<route.JunctionIndices.Length;i++)route.JunctionIndices[i]++;
+            }
+            if(line[line.Count-1]!=end) {
+                tail=RoadRouter.DistanceMeters(line[line.Count-1],end);
+                line.Add(end);
+                if(layers!=null)layers.Add(snappedEnd?0:layers[layers.Count-1]);
+            }
+            route.Polyline=line.ToArray();
+            if(layers!=null)route.BridgeLayers=layers.ToArray();
+            route.TotalDistanceMeters+=head+tail;
+            route.UnknownDistanceMeters+=head+tail;
+            route.EstimatedSeconds+=(head+tail)/TravelSpeedFor(route.Mode,CostRough,1.0);
+            route.EntryDistanceMeters+=head;
+            route.ExitDistanceMeters+=tail;
         }
         const double SurfaceSampleMeters=2.0,SurfaceMinRunMeters=30.0;
         // Splits a finished route into paved, dirt and off-road runs for the voice cues
@@ -74,8 +149,7 @@ namespace ScumMiniMap {
             route.SurfaceArcs=arcs;route.SurfaceKinds=kinds.ToArray();
         }
         RoadRoute FindAtHeightCore(PointF a,PointF b,RoadRouteMode mode,Func<bool> current,double? startHeight,double? endHeight) {
-            bool valid=Finite(a.X)&&Finite(a.Y)&&Finite(b.X)&&Finite(b.Y)&&
-                a.X>=0&&a.Y>=0&&b.X>=0&&b.Y>=0&&a.X<1&&a.Y<1&&b.X<1&&b.Y<1&&Enum.IsDefined(typeof(RoadRouteMode),mode);
+            bool valid=ValidRouteRequest(a,b,mode);
             if(bridges!=null && valid){
                 int group=SurfaceGroup(a,startHeight);
                 double span=RoadRouter.DistanceMeters(a,b);

@@ -1177,7 +1177,8 @@ namespace ScumMiniMap {
             return 0;
         }
 
-        bool SnapCell(GridLevel level, float u, float v, RoadRouteMode mode, byte[] overlay, int maxRadius, out int cell) {
+        bool SnapCell(GridLevel level, float u, float v, RoadRouteMode mode, byte[] overlay, int maxRadius, out int cell,
+            Func<PointF, bool> acceptCenter = null) {
             cell = -1;
             int width = level.Width, height = level.Height;
             int cx = (int)Math.Floor(u * width);
@@ -1188,12 +1189,12 @@ namespace ScumMiniMap {
             ushort[] labels = (mode == RoadRouteMode.Quickest && roadComponentsReady) ? RoadLabelsFor(level) : null;
             ushort mainLabel = labels == null ? (ushort)0 : LevelForcedComponent(level);
             bool centerOk = Passable(mode, TrailCost(overlay, center, level.Data[center])) && (labels == null || labels[center] == mainLabel);
-            if (centerOk) {
+            if (centerOk && (acceptCenter == null || acceptCenter(FineCenter(level, cx, cy)))) {
                 cell = center;
                 return true;
             }
             int bestCell = -1;
-            long bestDistance = long.MaxValue;
+            double bestDistance = double.MaxValue;
             int firstRing = -1;
             for (int r = 1; r <= maxRadius; r++) {
                 for (int dy = -r; dy <= r; dy++) {
@@ -1204,14 +1205,20 @@ namespace ScumMiniMap {
                         int candidate = y * width + x;
                         if (!Passable(mode, TrailCost(overlay, candidate, level.Data[candidate]))) continue;
                         if (labels != null && labels[candidate] != mainLabel) continue;
-                        long distance = (long)dx * dx + (long)dy * dy;
+                        double distance = (long)dx * dx + (long)dy * dy;
+                        if (acceptCenter != null) {
+                            // Endpoint connectors use metres from the actual point, including its sub-cell offset.
+                            PointF point = FineCenter(level, x, y);
+                            distance = RoadRouter.DistanceMeters(new PointF(u, v), point);
+                            if (distance > BlockedEndMeters || distance >= bestDistance || !acceptCenter(point)) continue;
+                        }
                         if (distance < bestDistance) {
                             bestDistance = distance;
                             bestCell = candidate;
                         }
                     }
                 }
-                if (bestCell >= 0) {
+                if (bestCell >= 0 && acceptCenter == null) {
                     if (firstRing < 0) firstRing = r;
                     if (r >= firstRing + 1) break;
                 }
