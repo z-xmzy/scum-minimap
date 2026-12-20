@@ -76,7 +76,7 @@ namespace ScumMiniMap {
                     throw new FormatException("Invalid file path in manifest.");
             }
             string lower=path.ToLowerInvariant();
-            if(lower.StartsWith("app/data/",StringComparison.Ordinal) || lower.StartsWith("app/temp/",StringComparison.Ordinal) || lower.StartsWith(".update",StringComparison.Ordinal) ||
+            if(lower=="app/data" || lower=="app/temp" || lower.StartsWith("app/data/",StringComparison.Ordinal) || lower.StartsWith("app/temp/",StringComparison.Ordinal) || lower.StartsWith(".update",StringComparison.Ordinal) ||
                lower.StartsWith("unins",StringComparison.Ordinal))
                 throw new FormatException("The manifest may not replace user data or the uninstaller.");
             return path.Replace('/',System.IO.Path.DirectorySeparatorChar);
@@ -87,12 +87,14 @@ namespace ScumMiniMap {
         public FileManifest Manifest { get; internal set; }
         public string Root { get; internal set; }
         public readonly List<FileManifest.Entry> Needed=new List<FileManifest.Entry>();
+        internal long MaxRangeGap=1<<20;
         public long DownloadBytes { get { long total=0;foreach(var e in Needed)total+=e.Length;return total; } }
         public string Summary { get { return Needed.Count.ToString(CultureInfo.InvariantCulture)+" files, "+(DownloadBytes/1048576.0).ToString("0.0",CultureInfo.InvariantCulture)+" MB"; } }
     }
 
     public static class FileUpdate {
         internal const string StagingFolder=".update-staging";
+        internal const string ReleasesPage="https://github.com/z-xmzy/scum-minimap/releases/latest";
         internal const string RangeGap="1048576";
 
         // The installation root holds app\SkynettMiniMap.exe.
@@ -103,22 +105,80 @@ namespace ScumMiniMap {
             return Path.GetDirectoryName(appFolder);
         }
 
+        internal static string StagedCopyInstallRoot(string executablePath) {
+            if(string.IsNullOrEmpty(executablePath) || !Path.IsPathRooted(executablePath))return null;
+            executablePath=Path.GetFullPath(executablePath);
+            if(!string.Equals(Path.GetExtension(executablePath),".exe",StringComparison.OrdinalIgnoreCase) ||
+               string.IsNullOrEmpty(Path.GetFileNameWithoutExtension(executablePath)))return null;
+            var app=new DirectoryInfo(Path.GetDirectoryName(executablePath));
+            if(!app.Name.Equals("app",StringComparison.OrdinalIgnoreCase))return null;
+            var copy=app.Parent;
+            if(copy==null || !(copy.Name.Equals("backup",StringComparison.OrdinalIgnoreCase) || copy.Name.Equals("files",StringComparison.OrdinalIgnoreCase)))return null;
+            var staging=copy.Parent==null?null:copy.Parent.Parent;
+            if(staging==null || !staging.Name.Equals(StagingFolder,StringComparison.OrdinalIgnoreCase) || staging.Parent==null)return null;
+            return staging.Parent.FullName;
+        }
+
+        internal static string JoinArguments(string[] args) {
+            var command=new StringBuilder();
+            foreach(string arg in args) {
+                if(command.Length>0)command.Append(' ');
+                if(arg.Length>0 && arg.IndexOfAny(new[]{' ','\t','"'})<0) { command.Append(arg);continue; }
+                command.Append('"');
+                int slashes=0;
+                foreach(char c in arg) {
+                    if(c=='\\') { slashes++;continue; }
+                    // Double backslashes before a quote, including the closing quote.
+                    command.Append('\\',c=='"'?slashes*2+1:slashes).Append(c);slashes=0;
+                }
+                command.Append('\\',slashes*2).Append('"');
+            }
+            return command.ToString();
+        }
+
         public static FileUpdatePlan Plan(FileManifest manifest,string root,CancellationToken cancel) {
+            return Plan(manifest,root,null,cancel);
+        }
+        public static FileUpdatePlan Plan(FileManifest manifest,string root,Action<long,long> progress,CancellationToken cancel) {
+            cancel.ThrowIfCancellationRequested();
             var plan=new FileUpdatePlan { Manifest=manifest,Root=root };
             bool roadMarker=Directory.Exists(Path.Combine(root,"dist"));
-            foreach(var entry in manifest.Files) {
+            var entries=manifest.Files.FindAll(e=>roadMarker || !e.Path.StartsWith("dist"+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+            long done=0,total=0;
+            foreach(var entry in entries)total+=entry.Size;
+            if(progress!=null)progress(0,total);
+            byte[] buffer=new byte[1<<20];
+            Action<long> hashed=null;
+            if(progress!=null)hashed=n=>progress(done+n,total);
+            foreach(var entry in entries) {
                 cancel.ThrowIfCancellationRequested();
-                if(!roadMarker && entry.Path.StartsWith("dist"+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))continue;
                 string local=Path.Combine(root,entry.Path);
-                if(File.Exists(local) && new FileInfo(local).Length==entry.Size && HashFile(local)==entry.Sha256)continue;
-                plan.Needed.Add(entry);
+                bool valid=false;
+                try {
+                    valid=File.Exists(local) && new FileInfo(local).Length==entry.Size &&
+                        HashFile(local,buffer,cancel,hashed)==entry.Sha256;
+                } catch(IOException) {} catch(UnauthorizedAccessException) {}
+                if(!valid)plan.Needed.Add(entry);
+                // Credit missing or unreadable bytes too so the check always reaches 100%.
+                done+=entry.Size;
+                if(progress!=null)progress(done,total);
             }
+            cancel.ThrowIfCancellationRequested();
             return plan;
         }
 
-        internal static string HashFile(string path) {
-            using(var sha=SHA256.Create()) using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,1<<20))
-                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
+        internal static string HashFile(string path,byte[] buffer=null,CancellationToken cancel=default(CancellationToken),Action<long> progress=null) {
+            using(var sha=SHA256.Create()) using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,1<<16)) {
+                if(buffer==null)buffer=new byte[1<<16];
+                int n;
+                while((n=stream.Read(buffer,0,buffer.Length))>0) {
+                    cancel.ThrowIfCancellationRequested();
+                    sha.TransformBlock(buffer,0,n,null,0);
+                    if(progress!=null)progress(stream.Position);
+                }
+                sha.TransformFinalBlock(buffer,0,0);
+                return BitConverter.ToString(sha.Hash).Replace("-","").ToLowerInvariant();
+            }
         }
 
         // Groups needed entries into few range requests: neighbours closer than 1 MB share one request.
@@ -140,7 +200,7 @@ namespace ScumMiniMap {
             Action<long,long,Stream,Action<long>,CancellationToken> retryRange=null) {
             Directory.CreateDirectory(staging);
             long total=0,done=0;
-            var groups=Ranges(plan.Needed,1<<20,64L<<20);
+            var groups=Ranges(plan.Needed,plan.MaxRangeGap,64L<<20);
             foreach(var group in groups) { long s0=group[0].Offset,e0=0;foreach(var e in group)e0=Math.Max(e0,e.Offset+e.Length);total+=e0-s0; }
             string rangeFile=Path.Combine(staging,"range.bin");
             try {
@@ -166,12 +226,13 @@ namespace ScumMiniMap {
                             using(var output=new FileStream(target,FileMode.Create,FileAccess.Write,FileShare.None)) {
                                 byte[] buffer=new byte[1<<16];int read;long written=0;
                                 while((read=inflate.Read(buffer,0,buffer.Length))>0) {
+                                    cancel.ThrowIfCancellationRequested();
                                     written+=read;
                                     if(written>entry.Size)throw new InvalidDataException("Update file is larger than its manifest entry.");
                                     output.Write(buffer,0,read);
                                 }
                             }
-                            if(new FileInfo(target).Length!=entry.Size || HashFile(target)!=entry.Sha256)
+                            if(new FileInfo(target).Length!=entry.Size || HashFile(target,null,cancel)!=entry.Sha256)
                                 throw new InvalidDataException("Update checksum mismatch: "+entry.Path);
                         }
                     }
@@ -247,61 +308,112 @@ namespace ScumMiniMap {
         // Runs in the private copy: waits for MiniMap to exit, swaps files with rollback, then restarts MiniMap.
         public static void RunApply(string requestPath) {
             Request request=null;string message;
-            var backups=new List<KeyValuePair<string,string>>();var created=new List<string>();
-            FileStream applying=null;string stagingFolder=null;
             try {
                 request=Request.Decode(File.ReadAllText(Path.GetFullPath(requestPath),Encoding.UTF8));
-                string root=Path.GetFullPath(request.Root),staging=Path.GetFullPath(request.Staging);
-                if(!string.Equals(Path.GetDirectoryName(staging),Path.Combine(root,StagingFolder),StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Unexpected staging folder.");
-                stagingFolder=staging;
-                // Held open while files move: a MiniMap started meanwhile must not clean up this folder.
-                applying=new FileStream(Path.Combine(staging,ApplyingLock),FileMode.Create,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
-                WaitForExit(request.ProcessId,request.StartTicks,20000);
-                StopProcessesUnder(root);
-                string backupRoot=Path.Combine(staging,"backup");
-                // Mark the backup as needed before the first file moves, so neither a failed rollback
-                // nor an update killed part way leaves it to startup cleanup. Cleared once the
-                // install, or a complete rollback, no longer needs it.
-                File.WriteAllText(Path.Combine(staging,KeepMarker),"Update in progress.");
-                foreach(string relative in request.Files) {
-                    string source=Path.Combine(staging,"files",relative),target=Path.Combine(root,relative);
-                    if(!File.Exists(source))throw new FileNotFoundException("Staged update file is missing.",relative);
-                    Directory.CreateDirectory(Path.GetDirectoryName(target));
-                    if(File.Exists(target)) {
-                        string backup=Path.Combine(backupRoot,relative);Directory.CreateDirectory(Path.GetDirectoryName(backup));
-                        MoveWithRetry(target,backup);backups.Add(new KeyValuePair<string,string>(backup,target));
-                    } else created.Add(target);
-                    MoveWithRetry(source,target);
-                }
-                UpdateUninstallVersion(root,request.Version);
-                try { File.Delete(Path.Combine(staging,KeepMarker)); } catch {}
-                message="Update installed successfully. SCUM MiniMap v"+request.Version;
+                message=ApplyFiles(request,null,root=> {
+                    WaitForExit(request.ProcessId,request.StartTicks,20000);
+                    StopProcessesUnder(root);
+                },root=>UpdateUninstallVersion(root,request.Version));
             } catch(Exception ex) {
-                // Roll back in reverse order so the previous version starts again.
-                bool restored=true;
-                for(int i=backups.Count-1;i>=0;i--)try {
-                    if(File.Exists(backups[i].Value))File.Delete(backups[i].Value);
-                    File.Move(backups[i].Key,backups[i].Value);
-                } catch { restored=false; }
-                foreach(string path in created)try { File.Delete(path); } catch {}
-                if(restored) {
-                    message="Update failed; the previous version was restored. "+ex.Message;
-                    try { if(stagingFolder!=null)File.Delete(Path.Combine(stagingFolder,KeepMarker)); } catch {}
-                } else {
-                    // Keep the backup: startup cleanup would otherwise delete the only copy.
-                    try { if(stagingFolder!=null)File.WriteAllText(Path.Combine(stagingFolder,KeepMarker),ex.ToString()); } catch {}
-                    message="Update failed and some files could not be restored. Please reinstall SCUM MiniMap. "+ex.Message;
-                }
+                message="Update failed; the previous version was restored. "+ex.Message;
             }
-            if(applying!=null)try { applying.Dispose(); } catch {}
             if(request!=null) {
                 try { if(!string.IsNullOrEmpty(request.ResultPath)) { Directory.CreateDirectory(Path.GetDirectoryName(request.ResultPath));File.WriteAllText(request.ResultPath,message); } } catch {}
                 try {
-                    string exe=Path.Combine(Path.GetFullPath(request.Root),"app","SkynettMiniMap.exe");
+                    string exe=IntegrityRepair.RestartPath(request.Root);
                     var p=Process.Start(new ProcessStartInfo { FileName=exe,UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(exe) });
                     if(p!=null)p.Dispose();
                 } catch {}
+            }
+        }
+
+        internal const string Success="Update installed successfully. SCUM MiniMap v";
+        internal const string Restored="Update failed; the previous version was restored. ";
+        internal const string Incomplete="Update failed and some files could not be restored. Please reinstall SCUM MiniMap. ";
+
+        // Keep the lock and cleanup common to real and isolated installs.
+        internal static string ApplyFiles(Request request,Action<string> afterEachFile,Action<string> prepare=null,Action<string> installed=null) {
+            string root=Path.GetFullPath(request.Root),staging=Path.GetFullPath(request.Staging);
+            string parent=Path.Combine(root,StagingFolder);
+            if(!string.Equals(Path.GetDirectoryName(staging),parent,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Unexpected staging folder.");
+            string marker=Path.Combine(staging,KeepMarker);
+            bool keepStaging=false;
+            var applying=new FileStream(Path.Combine(staging,ApplyingLock),FileMode.Create,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+            try {
+                if(prepare!=null)prepare(root);
+                var backups=new List<KeyValuePair<string,string>>();var created=new List<string>();
+                try {
+                    // Protect backups even if the helper is killed mid-update.
+                    File.WriteAllText(marker,"Update in progress.");
+                    foreach(string relative in request.Files) {
+                        string source=Path.Combine(staging,"files",relative),target=Path.Combine(root,relative);
+                        if(!File.Exists(source))throw new FileNotFoundException("Staged update file is missing.",relative);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        if(File.Exists(target)) {
+                            string backup=Path.Combine(staging,"backup",relative);
+                            Directory.CreateDirectory(Path.GetDirectoryName(backup));
+                            backups.Add(new KeyValuePair<string,string>(backup,target));
+                            ReplaceWithRetry(source,target,backup);
+                        } else {
+                            created.Add(target);
+                            MoveWithRetry(source,target);
+                        }
+                        if(afterEachFile!=null)afterEachFile(relative);
+                    }
+                } catch(Exception ex) {
+                    if(Rollback(backups,created)) {
+                        try { File.Delete(marker); } catch {}
+                        return Restored+ex.Message;
+                    }
+                    keepStaging=true;
+                    try { File.WriteAllText(marker,ex.ToString()); } catch {}
+                    return Incomplete+ex.Message;
+                }
+                if(installed!=null)installed(root);
+                try { File.Delete(marker); } catch {}
+                return Success+request.Version;
+            } finally {
+                try { applying.Dispose(); } catch {}
+                if(!keepStaging && !File.Exists(marker)) {
+                    try { Directory.Delete(staging,true); } catch {}
+                    try { Directory.Delete(parent); } catch {}
+                }
+            }
+        }
+
+        static bool Rollback(List<KeyValuePair<string,string>> backups,List<string> created) {
+            bool restored=true;
+            for(int i=backups.Count-1;i>=0;i--)try {
+                string backup=backups[i].Key,target=backups[i].Value;
+                if(!File.Exists(backup))continue; // Replace failed before moving the original.
+                if(File.Exists(target))try { File.Replace(backup,target,null,true);continue; } catch {}
+                if(File.Exists(target))File.Delete(target);
+                File.Move(backup,target);
+            } catch { restored=false; }
+            for(int i=created.Count-1;i>=0;i--)try {
+                if(File.Exists(created[i]))File.Delete(created[i]);
+            } catch { restored=false; }
+            return restored;
+        }
+
+        // Replace keeps the installed file's NTFS object ID so shortcuts don't follow the backup.
+        static void ReplaceWithRetry(string source,string target,string backup) {
+            for(int attempt=0;;attempt++) {
+                try {
+                    var attributes=File.GetAttributes(target);
+                    if((attributes&FileAttributes.ReadOnly)!=0)File.SetAttributes(target,attributes&~FileAttributes.ReadOnly);
+                    File.Replace(source,target,backup,true);return;
+                } catch(Exception ex) {
+                    if(!(ex is IOException || ex is UnauthorizedAccessException))throw;
+                    // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 can leave the original only in backup.
+                    if(!File.Exists(target)) {
+                        if(!File.Exists(backup))throw;
+                        MoveWithRetry(source,target);return;
+                    }
+                    if(attempt>=20)throw;
+                }
+                Thread.Sleep(250);
             }
         }
 
@@ -327,16 +439,22 @@ namespace ScumMiniMap {
         // Navigation workers (python, WorldRaster) run from the installation and lock their files.
         // MainModule needs PROCESS_VM_READ on every process, which would include SCUM: skip the game
         // and its anti-cheat by name, and read the other paths with query-only access.
-        static void StopProcessesUnder(string root) {
+        internal static void StopProcessesUnder(string root) { ProcessesUnder(root,true); }
+        internal static bool ProcessesUnder(string root,bool stop=false) {
+            bool found=false;
             string prefix=root.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
             int self;using(var current=Process.GetCurrentProcess())self=current.Id;
             foreach(var process in Process.GetProcesses())using(process) {
                 try {
                     if(process.Id==self || SkipWhenStopping(process.ProcessName))continue;
                     string path=ProcessImagePath(process.Id);
-                    if(path!=null && path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)) { process.Kill();process.WaitForExit(5000); }
+                    if(path!=null && path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)) {
+                        found=true;
+                        if(stop) { process.Kill();process.WaitForExit(5000); }
+                    }
                 } catch {}
             }
+            return found;
         }
         internal static bool SkipWhenStopping(string name) {
             return string.IsNullOrEmpty(name) || name.StartsWith("SCUM",StringComparison.OrdinalIgnoreCase)
@@ -361,6 +479,7 @@ namespace ScumMiniMap {
         public static void CleanupTemporaryUpdaters() {
             try {
                 string temp=Path.GetTempPath();DateTime old=DateTime.UtcNow.AddMinutes(-10);
+                IntegrityRepair.CleanupRepairCopies(temp);
                 foreach(string folder in Directory.GetDirectories(temp,"ScumMiniMap-file-update-*"))
                     try { if(Directory.GetLastWriteTimeUtc(folder)<old)Directory.Delete(folder,true); } catch {}
                 string installers=Path.Combine(temp,"ScumMiniMap-installer");
@@ -370,9 +489,9 @@ namespace ScumMiniMap {
             } catch {}
         }
 
-        static void UpdateUninstallVersion(string root,string version) {
+        internal static void UpdateUninstallVersion(string root,string version) {
             try {
-                using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F0B7C52-3E8A-4D4B-9C2E-5A1D7E3B9F41}_is1",true)) {
+                using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(IntegrityRepair.UninstallKey,true)) {
                     if(key==null)return;
                     string location=key.GetValue("InstallLocation") as string;
                     if(location!=null && string.Equals(Path.GetFullPath(location).TrimEnd('\\'),root.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))

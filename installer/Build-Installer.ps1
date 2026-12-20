@@ -19,7 +19,7 @@ if(!$SkipAppBuild) {
 }
 $exe=Join-Path $package 'app\SkynettMiniMap.exe'
 if(!(Test-Path -LiteralPath $exe)){throw "Built app not found: $exe"}
-foreach($required in 'app\assets\bunkers','app\fine\world\models.bin','app\fine\runtime','dist\RoadMarker.exe','使用说明.md') {
+foreach($required in 'MiniMapRepair.exe','app\assets\bunkers','app\fine\world\models.bin','app\fine\runtime','dist\RoadMarker.exe','使用说明.md') {
     if(!(Test-Path -LiteralPath (Join-Path $package $required))){throw "Package is incomplete, missing $required"}
 }
 $built=(Get-Item -LiteralPath $exe).VersionInfo.FileVersion

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.9.4] - 2026-12-21
+
+更新修复、文件完整性检查与修复、默认安装位置。Update fix, file integrity check and repair, and default install location.
+
+- 修复：增量更新后，开始菜单或桌面快捷方式可能指向 .update-staging 里的备份程序，打开后提示缺少安装文件。现在更新时快捷方式不会再跟到备份里；如果仍从备份启动，会自动打开正式程序。Fixed: after an in-app update, a Start menu or desktop shortcut could point at the backup copy in .update-staging and report missing installation files. Shortcuts no longer follow the backup during updates, and a backup copy that is still started opens the installed program instead.
+- 新增「修复 SCUM MiniMap」（MiniMapRepair.exe，在开始菜单里）：主程序缺失或打不开时也能用。它按当前版本的文件清单检查全部文件，只下载缺失或损坏的文件（先国内源，再 GitHub），不动个人设置和数据。New: "Repair SCUM MiniMap" (MiniMapRepair.exe, in the Start menu) works even when MiniMap is missing or will not open. It checks every file against the current version's file list and downloads only missing or damaged files (China mirror first, then GitHub); settings and data are kept.
+- 设置里新增「检查文件完整性」按钮；启动时发现地图文件缺失或损坏，会询问是否立即修复。Settings has a new "Check file integrity" button, and MiniMap offers to repair right away when it finds map files missing or damaged at startup.
+- 安装包默认装到 C 盘以外、剩余空间至少 2 GB 的本地硬盘（例如 D:\SCUM-MiniMap）；只有 C 盘时仍装到原来的位置。已安装的玩家更新时位置不变。The installer now defaults to a local drive other than the system drive with at least 2 GB free (for example D:\SCUM-MiniMap), and falls back to the old location when only the system drive is available. Existing installs keep their folder.
 ## [2.9.3] - 2026-12-20
 
 导航修复。A navigation fix.

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -129,6 +130,41 @@ namespace ScumMiniMap {
 
 
 
+        static void HandleMissingAssets(Exception error) {
+            string exe=Application.ExecutablePath;
+            string tool=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(exe),"..",IntegrityRepair.RepairToolName));
+            var action=IsTestBuild?AssetFailureAction.ShowMessage:IntegrityRepair.DecideAssetFailure(exe,File.Exists(tool));
+            if(action==AssetFailureAction.ShowMessage) {
+                MessageBox.Show(Localization.Get("InstallationAssetsMissing")+"\n\n"+error.Message,
+                    "SCUM MiniMap",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                return;
+            }
+            if(MessageBox.Show(Localization.T("AssetsMissingRepairPrompt",error.Message),"SCUM MiniMap",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+            string root=FileUpdate.InstallRoot(exe);
+            if(action==AssetFailureAction.LaunchRepairTool)try {
+                using(var process=Process.Start(new ProcessStartInfo(tool,"--auto") { UseShellExecute=false,WorkingDirectory=root }))
+                    if(process!=null)return;
+            } catch(Exception ex) { LogException("LaunchRepair",ex); }
+            string staging=null;
+            try {
+                var service=new UpdateService(UpdateService.Repository,Path.Combine(UserDataDirectory,"updates"),null);
+                var plan=UpdateProgressDialog.CheckIntegrity(service,root,d=>d.ShowDialog());
+                if(plan==null)return;
+                if(plan.Needed.Count==0) {
+                    MessageBox.Show(Localization.Get("AssetsNothingToRepair"),"SCUM MiniMap");
+                    return;
+                }
+                staging=Path.Combine(root,FileUpdate.StagingFolder,Guid.NewGuid().ToString("N"));
+                if(!UpdateProgressDialog.RunRepairWork(Localization.Get("UpdateDownloading"),
+                    d=>IntegrityRepair.Download(service,plan,staging,d.Report,d.Token),d=>d.ShowDialog()))return;
+                FileUpdate.StartApply(plan,staging,Path.Combine(UserDataDirectory,"update-result.txt"));
+                staging=null;
+            } catch(Exception ex) {
+                MessageBox.Show(Localization.T("AssetsRepairFailed",ex.Message),"SCUM MiniMap",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            } finally { if(staging!=null)try { Directory.Delete(staging,true); } catch {} }
+        }
+
         internal static void LogException(string source, Exception ex) {
 
 
@@ -198,7 +234,9 @@ namespace ScumMiniMap {
 
 
         public static void Main(string[] args) {
+            string originalTemp=null;
             if(IsLocalBuild) {
+                try { originalTemp=Path.GetTempPath(); } catch {}
                 string localTemp=Path.Combine(UserDataDirectory,"temp");Directory.CreateDirectory(localTemp);
                 Environment.SetEnvironmentVariable("TEMP",localTemp);Environment.SetEnvironmentVariable("TMP",localTemp);
             }
@@ -237,6 +275,21 @@ namespace ScumMiniMap {
 
 
             Application.EnableVisualStyles();
+            string stagedRoot=null;
+            try { stagedRoot=FileUpdate.StagedCopyInstallRoot(Application.ExecutablePath); } catch {}
+            if(stagedRoot!=null) {
+                try {
+                    string target=Path.Combine(stagedRoot,"app","SkynettMiniMap.exe");
+                    if(File.Exists(target) && !string.Equals(target,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)) {
+                        using(var process=Process.Start(new ProcessStartInfo {
+                            FileName=target,Arguments=FileUpdate.JoinArguments(args),UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(target)
+                        }))if(process!=null)return;
+                    }
+                } catch {}
+                Localization.DetectSystemLanguage();
+                MessageBox.Show(Localization.T("UpdateIncompleteReinstall",FileUpdate.ReleasesPage),"SCUM MiniMap",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                return;
+            }
 
 
 
@@ -464,8 +517,7 @@ namespace ScumMiniMap {
             catch(Exception error) {
                 LogException("InstallationAssets",error);
                 Localization.DetectSystemLanguage();
-                MessageBox.Show(Localization.Get("InstallationAssetsMissing")+"\n\n"+error.Message,
-                    "SCUM MiniMap",MessageBoxButtons.OK,MessageBoxIcon.Error);return;
+                HandleMissingAssets(error);return;
             }
 
             if(zoneFile!=null)try { ZoneFileOpen.Enqueue(appData,zoneFile); }catch(Exception error) { LogException("ZoneFileOpen",error);Localization.DetectSystemLanguage();MessageBox.Show(Localization.T("ZoneOpenError",error.Message),"SCUM MiniMap");return; }
@@ -487,7 +539,13 @@ namespace ScumMiniMap {
 
                 try {
                     FileUpdate.CleanupStaging(Application.ExecutablePath);
-                    System.Threading.Tasks.Task.Run(()=>FileUpdate.CleanupTemporaryUpdaters());
+                    string executable=Application.ExecutablePath;
+                    Task.Run(()=> {
+                        FileUpdate.CleanupTemporaryUpdaters();
+                        // The Start menu tool inherits Windows TEMP, unlike a tool launched by the local build.
+                        if(originalTemp!=null)IntegrityRepair.CleanupRepairCopies(originalTemp);
+                        if(!IsTestBuild)try { IntegrityRepair.EnsureRepairShortcut(FileUpdate.InstallRoot(executable)); } catch {}
+                    });
                     if(!IsTestBuild)try { ZoneFileOpen.Register(Application.ExecutablePath); }catch(Exception error) { LogException("ZoneFileAssociation",error); }
 
 

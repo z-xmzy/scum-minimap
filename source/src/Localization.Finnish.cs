@@ -184,7 +184,18 @@ FieldDirect|Etäisyys suoraan
 FieldMinutes|noin {0} min
 FieldMatchKeys|Määritä samat näppäimet kuin SCUMissa
 FieldToggle|Päälle / pois
-InstallationAssetsMissing|MiniMapin asennustiedostoja puuttuu tai ne ovat vioittuneet. Pura koko virallinen ZIP-paketti assets-kansioineen ja käynnistä EXE-tiedosto puretusta kansiosta.
+InstallationAssetsMissing|MiniMapin asennustiedostoja puuttuu tai ne ovat vioittuneet. Korjaa asennus suorittamalla asennusohjelma uudelleen (tai pura koko virallinen ZIP-paketti assets-kansioineen) ja käynnistä MiniMap sitten asennuskansiosta.
+AssetsMissingRepairPrompt|MiniMapin tiedostoja puuttuu tai ne ovat vioittuneet. Haluatko korjata ne nyt?\n\n{0}
+AssetsNothingToRepair|Korjattavia tiedostoja ei löytynyt. Jos MiniMap ei vieläkään käynnisty, asenna se uudelleen.
+AssetsRepairFailed|Korjaus epäonnistui. Suorita virallinen asennusohjelma uudelleen.\n\n{0}
+CheckIntegrity|Tarkista tiedostojen eheys
+IntegrityTestBuild|Tiedostojen eheyttä ei voi tarkistaa testiversioissa.
+IntegrityPortable|Asenna MiniMap virallisella asennusohjelmalla ennen tiedostojen eheyden tarkistamista.
+IntegrityChecking|Tarkistetaan tiedostoja…
+IntegrityAllGood|Kaikki tiedostot läpäisivät eheystarkistuksen.
+IntegrityRepairPrompt|Puuttuvia tai vioittuneita tiedostoja: {0}. Haluatko ladata {1} Mt, korjata tiedostot ja käynnistää MiniMapin uudelleen?
+IntegrityFailed|Tiedostojen tarkistus tai korjaus epäonnistui.\n\n{0}
+UpdateIncompleteReinstall|Viimeisin automaattinen päivitys jäi kesken. Avasit päivityksestä jäljelle jääneen vanhan version varmuuskopion. Lataa asennusohjelma uudelleen ja asenna MiniMap nykyisen version päälle (merkintäsi ja asetuksesi säilyvät):\n{0}
 ZeRectangle|Suorakulmio
 ZeSquare|Neliö
 ZeCircle|Ympyrä

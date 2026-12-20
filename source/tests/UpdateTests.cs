@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -467,7 +468,7 @@ static class UpdateTests {
         byte[] packBytes=pack.ToArray();
         var manifest=FileManifest.Parse(text.ToString());
         Check(manifest.VersionText=="2.6.0" && manifest.Files.Count==5,"File manifest parsed");
-        foreach(string bad in new [] { "../evil.exe","app/data/settings.ini","app/DATA/x","C:/x.exe","/abs","unins000.exe","app\\x.exe","app//x","app/./x","app/x. " })
+        foreach(string bad in new [] { "../evil.exe","app/data/settings.ini","app/DATA/x","app/data","app/temp","app/temp/x",".update-staging/x","C:/x.exe","/abs","unins000.exe","app\\x.exe","app//x","app/./x","app/x. " })
             Reject(()=>FileManifest.Parse("schema=1\nversion=2.6.0\npack-size=10\nfile="+new string('a',64)+"|1|0|1|"+bad+"\n"),"Unsafe manifest path accepted: "+bad);
         Reject(()=>FileManifest.Parse("schema=1\nversion=2.6.0\npack-size=10\nfile="+new string('a',64)+"|1|5|9|app/x\n"),"Range past pack accepted");
         Reject(()=>FileManifest.Parse(text.ToString()+"file="+new string('a',64)+"|1|0|1|APP/SkynettMiniMap.exe\n"),"Duplicate path accepted");
@@ -483,6 +484,12 @@ static class UpdateTests {
         var plan=FileUpdate.Plan(manifest,install,System.Threading.CancellationToken.None);
         Check(plan.Needed.Count==2 && plan.Needed.Exists(e=>e.Path.EndsWith("SkynettMiniMap.exe")) && plan.Needed.Exists(e=>e.Path=="使用说明.md"),"Plan selects only changed and missing files");
         Directory.Delete(Path.Combine(install,"dist"),true);
+        var repair=IntegrityRepair.PlanRepair(manifest,install,null,CancellationToken.None);
+        long fetched=0;
+        FileUpdate.Download(repair,Path.Combine(install,".update-staging","repair"),(offset,length,output,received,cancel)=> {
+            fetched+=length;output.Write(packBytes,(int)offset,(int)length);
+        },null,CancellationToken.None);
+        Check(fetched==repair.DownloadBytes && repair.Needed.Count==2,"Repair ranges never fetch intact files between two damaged entries");
         Check(!FileUpdate.Plan(manifest,install,System.Threading.CancellationToken.None).Needed.Exists(e=>e.Path.StartsWith("dist")),"Uninstalled RoadMarker component is not added");
         var ranges=FileUpdate.Ranges(manifest.Files,0,1L<<30);
         Check(ranges.Count==1 && ranges[0].Count==5,"Adjacent files share one range request");
@@ -510,6 +517,148 @@ static class UpdateTests {
         Check(service.CheckFiles("2.6.0").Files.Count==5,"File manifest fetched from pinned tag");
         Reject(()=>service.CheckFiles("2.6.1"),"File manifest for another version accepted");
         Check(service.PackUri("2.6.0").AbsoluteUri=="https://github.com/owner/releases/releases/download/v2.6.0/files.pack","Pack endpoint pinned to tag");
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file,uint code,IntPtr input,int inputSize,
+        [Out] byte[] output,int outputSize,out int returned,IntPtr overlapped);
+    static string ObjectId(string path,bool create) {
+        const uint CreateOrGetObjectId=0x000900C0,GetObjectId=0x0009009C;
+        byte[] buffer=new byte[64];int returned;
+        using(var file=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)) {
+            if(!DeviceIoControl(file.SafeFileHandle,create?CreateOrGetObjectId:GetObjectId,IntPtr.Zero,0,buffer,buffer.Length,out returned,IntPtr.Zero)) {
+                int error=Marshal.GetLastWin32Error();
+                if(create) { Console.WriteLine("SKIP object id: "+error);return null; }
+                throw new System.ComponentModel.Win32Exception(error);
+            }
+        }
+        Check(returned>=16,"Object ID includes all 16 bytes");
+        return BitConverter.ToString(buffer,0,16);
+    }
+    static void CheckApplyFiles(string root) {
+        const string exe=@"app\SkynettMiniMap.exe",added=@"app\new.bin",asset=@"app\assets\x.bin";
+        foreach(string scenario in new[]{"success","rollback","locked"}) {
+            string install=Path.Combine(root,"apply-"+scenario),parent=Path.Combine(install,".update-staging");
+            string staging=Path.Combine(parent,"abc"),marker=Path.Combine(staging,"rollback-incomplete.txt");
+            string target=Path.Combine(install,exe),other=Path.Combine(install,asset),created=Path.Combine(install,added);
+            var request=new FileUpdate.Request { Root=install,Staging=staging,Version="2.6.0" };
+            request.Files.AddRange(new[]{exe,added,asset});
+            Directory.CreateDirectory(Path.GetDirectoryName(other));
+            File.WriteAllText(target,"old exe");File.WriteAllText(other,"old asset");
+            foreach(string relative in request.Files) {
+                string path=Path.Combine(staging,"files",relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path,"new "+relative);
+            }
+            if(scenario=="success") {
+                string id=ObjectId(target,true);
+                File.SetAttributes(other,File.GetAttributes(other)|FileAttributes.ReadOnly);
+                Check(FileUpdate.ApplyFiles(request,null)=="Update installed successfully. SCUM MiniMap v2.6.0","Successful file update result");
+                foreach(string relative in request.Files)Check(File.ReadAllText(Path.Combine(install,relative))=="new "+relative,"Installed "+relative);
+                if(id!=null)Check(ObjectId(target,false)==id,"Replacement preserves the installed EXE object ID");
+            } else {
+                FileStream held=null;string message;bool reachedSecond=false;
+                try {
+                    message=FileUpdate.ApplyFiles(request,relative=> {
+                        if(relative!=added)return;
+                        reachedSecond=File.Exists(marker) && File.ReadAllText(target)=="new "+exe && File.Exists(created);
+                        if(scenario=="locked")held=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.None);
+                        throw new IOException("Second file failure");
+                    });
+                } finally { if(held!=null)held.Dispose(); }
+                Check(reachedSecond,"Both changes applied under rollback marker before injected failure");
+                Check(!File.Exists(created) && File.ReadAllText(other)=="old asset","Rollback removes new file and leaves untouched asset alone");
+                if(scenario=="locked") {
+                    Check(message.StartsWith("Update failed and some files could not be restored."),"Locked target reports incomplete rollback");
+                    FileUpdate.CleanupStaging(target);
+                    Check(File.ReadAllText(marker).Contains("Second file failure"),"Incomplete rollback keeps failure details");
+                    Check(File.ReadAllText(Path.Combine(staging,"backup",exe))=="old exe","Startup cleanup preserves the only backup");
+                    continue;
+                }
+                Check(message.StartsWith("Update failed; the previous version was restored."),"Complete rollback result");
+                Check(File.ReadAllText(target)=="old exe","Rollback restores previous executable");
+            }
+            Check(!Directory.Exists(staging) && !Directory.Exists(parent),"Completed update or rollback removes staging and empty parent");
+            Check(Directory.GetFiles(install,"rollback-incomplete.txt",SearchOption.AllDirectories).Length==0,"No completed update marker remains");
+        }
+    }
+    static void CheckIntegrityRepair(string root) {
+        string install=Path.Combine(root,"repair install"),app=Path.Combine(install,"app"),exe=Path.Combine(app,"SkynettMiniMap.exe");
+        Directory.CreateDirectory(app);
+        Check(IntegrityRepair.SelectInstalledVersion("2.9.4",install.ToUpperInvariant()+@"\.\",install,"2.9.3.0")=="2.9.4","Matching registry version wins");
+        Check(IntegrityRepair.SelectInstalledVersion("2.9.4",install+"2",install,"2.9.3.0")=="2.9.3","Ignore another installation");
+        Check(IntegrityRepair.SelectInstalledVersion(null,null,install,"2.9.3.0")=="2.9.3","Use numeric FileVersion");
+        foreach(string bad in new[]{null,"","2.9","2.9.3-local-map","v2.9.3","02.9.3","2.9.3.0","1.2.999999999999"})
+            Check(IntegrityRepair.SelectInstalledVersion(bad,install,install,"2.8.0.0")=="2.8.0","Invalid registry version falls back to exe");
+        Check(IntegrityRepair.SelectInstalledVersion(null,null,install,null)==null &&
+            IntegrityRepair.SelectInstalledVersion("bad",install,install,"2.9.4-local-map")==null,"Unknown version requires latest");
+        Check(IntegrityRepair.DecideAssetFailure(exe,true)==AssetFailureAction.LaunchRepairTool,"Startup uses repair tool");
+        Check(IntegrityRepair.DecideAssetFailure(exe,false)==AssetFailureAction.RepairInApp,"Startup can restore missing tool");
+        Check(IntegrityRepair.DecideAssetFailure(Path.Combine(install,"portable.exe"),true)==AssetFailureAction.ShowMessage,"Portable startup retains old message");
+        Check(IntegrityRepair.RestartPath(install)==exe,"Repair restarts installed MiniMap");
+        int reads=0;
+        var service=new UpdateService(UpdateService.Repository,root,(uri,limit)=> { reads++;throw new WebException(); });
+        var stopped=new CancellationToken(true);
+        Reject(()=>service.CheckFiles("2.9.4",stopped),"Cancelled file list request");
+        Reject(()=>service.Check(true,stopped),"Cancelled latest version request");
+        Check(reads==0,"Cancelled metadata requests do not contact either source");
+
+        var id=Guid.NewGuid();
+        string folder=IntegrityRepair.RepairCopyFolder(root,id),old=IntegrityRepair.RepairCopyFolder(root,Guid.NewGuid());
+        Check(folder==Path.Combine(root,"ScumMiniMap-repair-"+id.ToString("N")),"Private repair copy path");
+        Check(IntegrityRepair.CopyArguments(install,new[]{"--auto","--no-launch"})=="--root \""+install+"\" --auto --no-launch","Quoted working copy arguments");
+        Directory.CreateDirectory(folder);Directory.CreateDirectory(old);
+        Directory.SetLastWriteTimeUtc(old,DateTime.UtcNow.AddMinutes(-11));
+        IntegrityRepair.CleanupRepairCopies(root);
+        Check(Directory.Exists(folder) && !Directory.Exists(old),"Expire only old repair copies");
+
+        const string name="MiniMapRepair.exe";
+        string tool=Path.Combine(install,name),copy=Path.Combine(folder,name);
+        byte[] bytes=new byte[(1<<20)+1];
+        string line="file="+Sha(bytes)+"|"+bytes.Length+"|0|1|";
+        var manifest=FileManifest.Parse("schema=1\nversion=2.9.4\npack-size=2\n"+line+name+"\n"+line.Replace("|0|1|","|1|1|")+"dist/test.exe\n");
+        Func<FileUpdatePlan> plan=()=>IntegrityRepair.PlanRepair(manifest,install,null,CancellationToken.None);
+        Check(plan().Needed.Count==1 && plan().Needed[0].Path==name,"Missing tool planned without optional dist");
+        File.WriteAllText(tool,"old");Check(plan().Needed.Count==1,"Different size requires repair");
+        byte[] corrupt=(byte[])bytes.Clone();corrupt[0]=1;
+        File.WriteAllBytes(tool,corrupt);Check(plan().Needed.Count==1,"Same length corruption detected");
+        File.Copy(tool,copy);
+        string staging=Path.Combine(install,FileUpdate.StagingFolder,Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(staging,"files"));
+        File.WriteAllBytes(Path.Combine(staging,"files",name),bytes);
+        var request=new FileUpdate.Request { Root=install,Staging=staging,Version=manifest.VersionText,Files={name} };
+        using(var running=File.Open(copy,FileMode.Open,FileAccess.Read,FileShare.Read))
+            Check(FileUpdate.ApplyFiles(request,null).StartsWith(FileUpdate.Success),"Locked temp copy permits installed repair tool replacement");
+        CheckBytes(copy,corrupt,"Working copy untouched");
+        long done=0;bool partial=false;
+        var result=IntegrityRepair.PlanRepair(manifest,install,(d,t)=> {
+            if(t!=bytes.Length || d<done || d>t)throw new Exception("Invalid repair progress");
+            done=d;if(d>0 && d<t)partial=true;
+        },CancellationToken.None);
+        Check(result.Needed.Count==0 && partial && done==bytes.Length,"All good with byte progress excluding dist");
+        using(var locked=File.Open(tool,FileMode.Open,FileAccess.Read,FileShare.None))
+            Check(plan().Needed.Count==1,"Unreadable file is needed");
+        using(var cancel=new CancellationTokenSource()) {
+            bool cancelled=false;
+            try { IntegrityRepair.PlanRepair(manifest,install,(d,t)=> { if(d>0 && d<t)cancel.Cancel(); },cancel.Token); }
+            catch(OperationCanceledException) { cancelled=true; }
+            Check(cancelled,"Repair hashing observes cancellation");
+        }
+    }
+
+    static void CheckStagedLaunch() {
+        const string root=@"C:\X\SCUM-MiniMap";
+        foreach(string path in new[]{@"\.update-staging\abc\backup\app\SkynettMiniMap.exe",@"\.update-staging\abc\files\app\SkynettMiniMap.exe",
+            @"\.UPDATE-STAGING\abc\BACKUP\APP\MiniMap.EXE"})
+            Check(FileUpdate.StagedCopyInstallRoot(root+path)==root,"Staged executable resolves to installation root");
+        foreach(string path in new[]{root+@"\app\SkynettMiniMap.exe",@"C:\X\.update-staging\app\SkynettMiniMap.exe",
+            @"C:\X\.update-staging\abc\other\app\SkynettMiniMap.exe",@"C:\X\.update-staging\abc\backup\SkynettMiniMap.exe",
+            @"C:\X\.update-staging-old\abc\backup\app\MiniMap.exe",@"C:\X\.update-staging\abc\backup\app\asset.bin",
+            @"C:\X\.update-staging\abc\more\backup\app\MiniMap.exe"})
+            Check(FileUpdate.StagedCopyInstallRoot(path)==null,"Ignore non-staged path "+path);
+        Check(FileUpdate.JoinArguments(new string[0])=="","Empty argument list");
+        Check(FileUpdate.JoinArguments(new[]{"--auto-scum"})=="--auto-scum","Plain argument");
+        Check(FileUpdate.JoinArguments(new[]{"a b","c\"d","e\\"})=="\"a b\" \"c\\\"d\" e\\","Spaces, quotes and unquoted trailing slash");
+        Check(FileUpdate.JoinArguments(new[]{"","a b\\","x\\\"y"})=="\"\" \"a b\\\\\" \"x\\\\\\\"y\"","Empty argument and slashes before quotes");
     }
     const string CosHost="scum-minimap-1325504133.cos.ap-beijing.myqcloud.com";
     const string CosRoot="https://"+CosHost+"/releases/";
@@ -704,6 +853,7 @@ static class UpdateTests {
             Reject(()=>corrupt.Download(release,Path.Combine(root,"corrupt.exe")),"Bad checksum accepted");
             Check(!File.Exists(Path.Combine(root,"corrupt.exe")),"Corrupt download retained");
             Check(Directory.GetFiles(root,"*.partial").Length==0,"Partial download retained");
+            CheckIntegrityRepair(root);
             CheckReplacement(root);
             CheckPackageUpdates(root);
             CheckSecurityPolicy();
@@ -714,6 +864,8 @@ static class UpdateTests {
             CheckCancelledHelperStartup(root);
             CheckInstallerUpdates(root);
             CheckFileUpdates(root);
+            CheckApplyFiles(root);
+            CheckStagedLaunch();
             CheckMirrorUpdates(root);
             Console.WriteLine("Passed "+count+" updater regression checks.");
             return 0;

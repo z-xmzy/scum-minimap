@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace ScumMiniMap {
@@ -42,6 +43,34 @@ namespace ScumMiniMap {
             WinTheme.Caption(this);WinTheme.Secondary(button);
             FormClosing+=(s,e)=> { if(e.CloseReason==CloseReason.UserClosing)RequestCancel(); };
         }
+        // Also usable at startup, before there is a MapWindow or an outer message loop.
+        internal static bool RunRepairWork(string message,Action<UpdateProgressDialog> work,Func<UpdateProgressDialog,DialogResult> show) {
+            using(var dialog=new UpdateProgressDialog(Localization.Get("CheckIntegrity"),message)) {
+                Exception error=null;
+                bool busy=true;
+                dialog.FormClosing+=(s,e)=> {
+                    if(busy) { dialog.RequestCancel();e.Cancel=true; }
+                };
+                dialog.Shown+=async (s,e)=> {
+                    try { await Task.Run(()=>work(dialog)); }
+                    catch(Exception ex) { error=ex; }
+                    busy=false;
+                    dialog.DialogResult=dialog.Token.IsCancellationRequested?DialogResult.Cancel:DialogResult.OK;
+                };
+                if(show(dialog)!=DialogResult.OK)return false;
+                if(error!=null)throw error;
+                return true;
+            }
+        }
+        internal static FileUpdatePlan CheckIntegrity(UpdateService service,string root,Func<UpdateProgressDialog,DialogResult> show) {
+            FileUpdatePlan plan=null;
+            bool completed=RunRepairWork(Localization.Get("IntegrityChecking"),dialog=> {
+                var manifest=service.CheckFiles(MapWindow.VersionString,dialog.Token);
+                plan=IntegrityRepair.PlanRepair(manifest,root,dialog.Report,dialog.Token);
+            },show);
+            return completed?plan:null;
+        }
+
         void RequestCancel() { if(!cancel.IsCancellationRequested)cancel.Cancel(); }
 
         // Called from the download thread; marshals at most one UI update per ~0.1% step.

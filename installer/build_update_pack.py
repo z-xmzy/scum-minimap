@@ -1,7 +1,7 @@
 """Builds files.pack and files.txt for incremental updates.
 
 The file set matches what SCUM-MiniMap.iss installs, with paths relative to the installation root:
-app/** (without app/data and app/temp), dist/**, 使用说明.md, 启动 SCUM 地图.cmd and 许可与出处.txt.
+app/** (without app/data and app/temp), dist/**, MiniMapRepair.exe, 使用说明.md, 启动 SCUM 地图.cmd and 许可与出处.txt.
 files.pack is the files' raw-deflate streams back to back; files.txt gives each file's SHA256, size
 and byte range so the app can fetch only what changed with HTTP range requests.
 
@@ -14,7 +14,7 @@ EXCLUDED_SUFFIXES = ('.update.exe', '.partial', '.previous')
 
 
 def collect(package, license_file):
-    files = []
+    files = [('MiniMapRepair.exe', os.path.join(package, 'MiniMapRepair.exe'))]
     for top in ('app', 'dist'):
         base = os.path.join(package, top)
         for dirpath, dirnames, filenames in os.walk(base):

@@ -179,7 +179,18 @@ FieldMinutes|około {0} min
 FieldMatchKeys|Dopasuj klawisze do SCUM
 FieldToggle|Przełącz
 FieldPaused|Automatyczne śledzenie wstrzymane
-InstallationAssetsMissing|Brakuje plików instalacji MiniMap lub są uszkodzone. Rozpakuj całe oficjalne archiwum ZIP, w tym folder assets, i uruchom EXE z rozpakowanego folderu.
+InstallationAssetsMissing|Brakuje plików instalacyjnych MiniMap lub są one uszkodzone. Uruchom ponownie instalator, aby naprawić tę kopię (lub rozpakuj całe oficjalne archiwum ZIP wraz z folderem assets), a następnie uruchom MiniMap z folderu instalacyjnego.
+AssetsMissingRepairPrompt|Brakuje niektórych plików MiniMap lub są one uszkodzone. Czy chcesz je teraz naprawić?\n\n{0}
+AssetsNothingToRepair|Żadne pliki nie wymagają naprawy. Jeśli MiniMap nadal się nie uruchamia, zainstaluj program ponownie.
+AssetsRepairFailed|Naprawa nie powiodła się. Uruchom ponownie oficjalny instalator.\n\n{0}
+CheckIntegrity|Sprawdź integralność plików
+IntegrityTestBuild|W wersjach testowych nie można sprawdzić integralności plików.
+IntegrityPortable|Przed sprawdzeniem integralności plików zainstaluj MiniMap za pomocą oficjalnego instalatora.
+IntegrityChecking|Sprawdzanie plików…
+IntegrityAllGood|Wszystkie pliki przeszły kontrolę integralności.
+IntegrityRepairPrompt|Liczba brakujących lub uszkodzonych plików: {0}. Czy chcesz pobrać {1} MB, aby naprawić pliki i ponownie uruchomić MiniMap?
+IntegrityFailed|Nie udało się sprawdzić lub naprawić plików.\n\n{0}
+UpdateIncompleteReinstall|Ostatnia automatyczna aktualizacja nie została ukończona. Otwarta została pozostawiona przez nią kopia zapasowa starej wersji. Pobierz ponownie instalator i zainstaluj MiniMap na istniejącej wersji (znaczniki i ustawienia zostaną zachowane):\n{0}
 ZeMoveHelp|Wybierz strefę i przeciągnij jej wnętrze. Cofnij przywraca poprzedni kształt lub położenie.
 ZeMoveZone|Przesuń strefę
 ZeChangeShape|Zmień kształt

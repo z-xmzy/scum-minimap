@@ -50,6 +50,12 @@ $responseFile=Join-Path $env:TEMP 'candidate-compile.rsp'
 $compileExit=$LASTEXITCODE
 Remove-Item -LiteralPath $responseFile
 if($compileExit -ne 0) { throw 'Candidate compilation failed.' }
+$repairStub=Join-Path $env:TEMP 'RepairVersion.cs'
+[IO.File]::WriteAllText($repairStub,('namespace ScumMiniMap { public static class MapWindow { public const string VersionString="'+$version+'"; } }'))
+$repairSources=@('IntegrityRepair','FileUpdate','UpdateService','InstallationAssets','UpdatePackage','UpdateBootstrap' | ForEach-Object { Join-Path $root "src\$_.cs" })
+$repairExe=Join-Path (Split-Path $output -Parent) 'MiniMapRepair.exe'
+& (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll "/out:$repairExe" "/win32icon:$resources\App-Icon.ico" "/win32manifest:$root\packaging\MiniMap.manifest" (Join-Path $root 'repair\RepairProgram.cs') $repairStub @repairSources
+if($LASTEXITCODE -ne 0){throw 'Repair tool compilation failed.'}
 $package=@(('version='+$version),('SkynettMiniMap.exe='+(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()))+@($assetLines | ForEach-Object { 'assets/'+$_ })
 [IO.File]::WriteAllLines((Join-Path $output 'package.txt'),$package,[Text.UTF8Encoding]::new($false))
 & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\Test-PackagedMiniMap.ps1') -AssemblyPath $exe

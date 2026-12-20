@@ -42,7 +42,7 @@ VersionInfoDescription={#AppName} 安装程序
 DefaultDirName={localappdata}\Programs\SCUM-MiniMap-Test
 DefaultGroupName={#AppName} 测试
 #else
-DefaultDirName={localappdata}\Programs\SCUM-MiniMap
+DefaultDirName={code:DefaultInstallDir}
 DefaultGroupName={#AppName}
 #endif
 DisableProgramGroupPage=yes
@@ -75,6 +75,8 @@ Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
+zh.RepairName=修复 SCUM MiniMap
+en.RepairName=Repair SCUM MiniMap
 zh.RoadMarker=路网标记工具 RoadMarker
 en.RoadMarker=RoadMarker road marking tool
 zh.MainProgram=小地图主程序（必需）
@@ -102,8 +104,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; User data in app\data is never touched here.
 Type: filesandordirs; Name: "{app}\app\fine"
 Type: filesandordirs; Name: "{app}\app\assets"
+; Remove old update backups that Windows may have redirected a shortcut to.
+Type: filesandordirs; Name: "{app}\.update-staging"
 
 [Files]
+Source: "{#PackageDir}\MiniMapRepair.exe"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "{#PackageDir}\app\*"; DestDir: "{app}\app"; Components: main; Excludes: "\data,\data\*,\temp,\temp\*,*.update.exe,*.partial,*.previous"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PackageDir}\使用说明.md"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "{#PackageDir}\启动 SCUM 地图.cmd"; DestDir: "{app}"; Components: main; Flags: ignoreversion
@@ -115,6 +120,7 @@ Name: "{app}\app\data"; Flags: uninsneveruninstall
 Name: "{app}\app\temp"
 
 [Icons]
+Name: "{group}\{cm:RepairName}"; Filename: "{app}\MiniMapRepair.exe"; WorkingDir: "{app}"; IconFilename: "{app}\app\{#AppExe}"
 Name: "{group}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"
 Name: "{group}\使用说明"; Filename: "{app}\使用说明.md"
 Name: "{group}\许可与出处"; Filename: "{app}\许可与出处.txt"
@@ -132,6 +138,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "
 Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: ShouldLaunch
 
 [UninstallDelete]
+Type: files; Name: "{group}\修复 SCUM MiniMap.lnk"
+Type: files; Name: "{group}\Repair SCUM MiniMap.lnk"
 Type: filesandordirs; Name: "{app}\app\temp"
 ; Incremental updates may add files the uninstaller did not install; none of these hold user data.
 Type: filesandordirs; Name: "{app}\.update-staging"
@@ -142,6 +150,51 @@ Type: filesandordirs; Name: "{app}\dist"
 [Code]
 const
   AppMutex = 'ScumMiniMapOverlay';
+
+#ifndef TestInstall
+var
+  CachedInstallDir: String;
+
+function DriveType(Path: String): Integer;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+function DefaultInstallDir(Param: String): String;
+var
+  Letter: Integer;
+  Drive, SystemDrive, Probe, Previous: String;
+  FreeBytes, TotalBytes: Int64;
+begin
+  if CachedInstallDir = '' then
+  begin
+    CachedInstallDir := ExpandConstant('{localappdata}\Programs\SCUM-MiniMap');
+    if WizardSilent and RegQueryStringValue(HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F0B7C52-3E8A-4D4B-9C2E-5A1D7E3B9F41}_is1',
+      'InstallLocation', Previous) and (Previous <> '') then
+      CachedInstallDir := Previous
+    else
+    begin
+      SystemDrive := ExtractFileDrive(ExpandConstant('{sd}'));
+      for Letter := Ord('D') to Ord('Z') do
+      begin
+        Drive := Chr(Letter) + ':\';
+        if (CompareText(ExtractFileDrive(Drive), SystemDrive) <> 0) and
+           (DriveType(Drive) = 3) and GetSpaceOnDisk64(Drive, FreeBytes, TotalBytes) and
+           (FreeBytes div 1048576 >= 2048) then
+        begin
+          Probe := Drive + 'SCUM-MiniMap-setup-probe-' + IntToStr(Random(1000000000));
+          if not CreateDir(Probe) then Continue;
+          if RemoveDir(Probe) then
+          begin
+            CachedInstallDir := Drive + 'SCUM-MiniMap';
+            Break;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Result := CachedInstallDir;
+end;
+#endif
 
 function ShouldLaunch(): Boolean;
 begin

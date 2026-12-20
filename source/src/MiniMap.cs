@@ -1728,6 +1728,9 @@ namespace ScumMiniMap {
             Button updateBtn = new Button { Text = Localization.Get("CheckUpdatesGitHub"), Width = 280, Enabled = !Program.IsTestBuild };
             updateBtn.Click += (s, e) => CheckForUpdates(true);
             bar.Controls.Add(updateBtn);
+            Button integrityBtn = new Button { Text = Localization.Get("CheckIntegrity"), Width = 280 };
+            integrityBtn.Click += (s,e) => CheckIntegrity();
+            bar.Controls.Add(integrityBtn);
 
             BuildFieldConsoleSettingsTabs();
             OverlayTheme.Style(bar);
@@ -1743,7 +1746,7 @@ namespace ScumMiniMap {
 
 
 
-        public const string VersionString = "2.9.3";
+        public const string VersionString = "2.9.4";
 
 
 
@@ -1821,6 +1824,36 @@ namespace ScumMiniMap {
 
 
 
+        async void CheckIntegrity() {
+            if(updateCheckRunning || closing || IsDisposed)return;
+            updateCheckRunning=true;
+            string title=Localization.Get("CheckIntegrity");
+            try {
+                if(Program.IsTestBuild) {
+                    RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,Localization.Get("IntegrityTestBuild"),title));return;
+                }
+                string root;
+                try { root=FileUpdate.InstallRoot(Application.ExecutablePath); }
+                catch(InvalidOperationException) {
+                    RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,Localization.Get("IntegrityPortable"),title));return;
+                }
+                var service=new UpdateService(UpdateService.Repository,Path.Combine(Program.UserDataDirectory,"updates"),null);
+                var plan=UpdateProgressDialog.CheckIntegrity(service,root,d=>RunUiModal(()=>d.ShowDialog(UiDialogOwner)));
+                if(plan==null || closing || IsDisposed)return;
+                if(plan.Needed.Count==0) {
+                    RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,Localization.Get("IntegrityAllGood"),title));return;
+                }
+                string prompt=Localization.T("IntegrityRepairPrompt",plan.Needed.Count,(plan.DownloadBytes/1048576.0).ToString("0.0"));
+                if(RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,prompt,title,MessageBoxButtons.YesNo,MessageBoxIcon.Question))!=DialogResult.Yes)return;
+                if(!await DownloadAndApplyFiles(service,plan) || closing || IsDisposed)return;
+                note=Localization.Get("UpdateReadyRestarting");
+                ExitApp();
+            } catch(Exception ex) {
+                note="";
+                if(!closing && !IsDisposed)RunUiModal(()=>ThemedMessage.Show(UiDialogOwner,Localization.T("IntegrityFailed",ex.Message),title,MessageBoxButtons.OK,MessageBoxIcon.Error));
+            } finally { updateCheckRunning=false; }
+        }
+
         // Downloads only the changed files with a cancellable progress window, then starts the private
         // updater, which swaps them in once MiniMap has exited and starts the new version.
         async Task<bool> DownloadAndApplyFiles(UpdateService service,FileUpdatePlan plan) {
@@ -1829,21 +1862,20 @@ namespace ScumMiniMap {
             using(var dialog=new UpdateProgressDialog(Localization.Get("UpdateAvailableDialogTitle"),Localization.Get("UpdateDownloading")+"  v"+plan.Manifest.VersionText)) {
                 Task work=null;
                 dialog.Shown+=(s,e)=> {
-                    work=Task.Run(()=>FileUpdate.Download(plan,staging,(offset,length,output,received,cancel)=>service.FetchRange(plan.Manifest.VersionText,offset,length,output,received,cancel),dialog.Report,dialog.Token,
-                        (offset,length,output,received,cancel)=>service.FetchRangeFromOrigin(plan.Manifest.VersionText,offset,length,output,received,cancel)));
-                    work.ContinueWith(t=> { try { dialog.BeginInvoke(new Action(()=>dialog.Close())); } catch(InvalidOperationException) {} });
+                    work=Task.Run(()=>IntegrityRepair.Download(service,plan,staging,dialog.Report,dialog.Token));
+                    work.ContinueWith(t=> { try { dialog.BeginInvoke(new Action(()=>dialog.DialogResult=DialogResult.OK)); } catch(InvalidOperationException) {} });
                 };
-                RunUiModal(()=>dialog.ShowDialog(UiDialogOwner));
+                var result=RunUiModal(()=>dialog.ShowDialog(UiDialogOwner));
                 bool ok=false;
                 try {
                     if(work==null)return false;
-                    try { await work;ok=true; }
-                    catch(Exception) { if(dialog.Token.IsCancellationRequested) { note="";return false; } throw; }
+                    try { await work; }
+                    catch(Exception) { if(result==DialogResult.Cancel) { note="";return false; } throw; }
+                    if(result!=DialogResult.OK || closing || IsDisposed) { note="";return false; }
+                    FileUpdate.StartApply(plan,staging,Path.Combine(Program.UserDataDirectory,"update-result.txt"));
+                    ok=true;return true;
                 } finally { if(!ok)try { Directory.Delete(staging,true); } catch {} }
             }
-            if(closing || IsDisposed)return false;
-            FileUpdate.StartApply(plan,staging,Path.Combine(Program.UserDataDirectory,"update-result.txt"));
-            return true;
         }
 
 
